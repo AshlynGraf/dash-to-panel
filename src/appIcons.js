@@ -41,7 +41,6 @@ import * as Util from 'resource:///org/gnome/shell/misc/util.js'
 import * as BoxPointer from 'resource:///org/gnome/shell/ui/boxpointer.js'
 import { EventEmitter } from 'resource:///org/gnome/shell/misc/signals.js'
 
-import { Hold } from './intellihide.js'
 import * as Utils from './utils.js'
 import * as Taskbar from './taskbar.js'
 import {
@@ -67,6 +66,8 @@ const T6 = 'displayProperIndicatorTimeout'
 //right padding defined for .overview-label in stylesheet.css
 const TITLE_RIGHT_PADDING = 8
 const DOUBLE_CLICK_DELAY_MS = 450
+// Matches the fade-in time of GNOME Shell's dash labels.
+const LABEL_SHOW_TIME = 150
 
 let LABEL_GAP = 5
 let MAX_INDICATORS = 4
@@ -225,10 +226,7 @@ export const TaskbarAppIcon = GObject.registerClass(
         [
           this,
           'notify::mapped',
-          () =>
-            this.mapped && !this.dtpPanel.intellihide.enabled
-              ? this._handleNotifications()
-              : null,
+          () => (this.mapped ? this._handleNotifications() : null),
         ],
         [
           Utils.getStageTheme(),
@@ -309,7 +307,7 @@ export const TaskbarAppIcon = GObject.registerClass(
         ],
         [
           SETTINGS,
-          'changed::progress-show-count',
+          ['changed::progress-show-count', 'changed::progress-show-bar'],
           this._handleNotifications.bind(this),
         ],
         [
@@ -448,11 +446,6 @@ export const TaskbarAppIcon = GObject.registerClass(
     _onDestroy() {
       super._onDestroy()
 
-      if (this._updateIconIdleId) {
-        GLib.source_remove(this._updateIconIdleId)
-        this._updateIconIdleId = 0
-      }
-
       if (this._iconIconBinActorAddedId) {
         this.icon._iconBin.disconnect(this._iconIconBinActorAddedId)
         this._iconIconBinActorAddedId = 0
@@ -476,15 +469,29 @@ export const TaskbarAppIcon = GObject.registerClass(
       this._timeoutsHandler.destroy()
       this._signalsHandler.destroy()
 
+      this.dtpPanel.intellihide?.holdForNotification(this, false)
+
+      // The menu is a child of Main.uiGroup, so it isn't destroyed with the icon.
+      this._menu?.destroy()
+      this._menu = null
+
       this._previewMenu.close(true)
 
       this._previewMenu = null
       this.iconAnimator = null
       this.dtpPanel = null
+
+      // Last, because the steps above can lay out the taskbar, which calls
+      // updateIcon().
+      if (this._updateIconIdleId) {
+        GLib.source_remove(this._updateIconIdleId)
+        this._updateIconIdleId = 0
+      }
     }
 
     onWindowsChanged() {
       this._updateWindows()
+      this._handleNotifications()
       this.updateIcon()
 
       if (this._isGroupApps) this._setIconStyle()
@@ -493,6 +500,7 @@ export const TaskbarAppIcon = GObject.registerClass(
     onWindowEnteredOrLeft(display, number, metaWindow) {
       if (number > 0 && tracker.get_window_app(metaWindow) == this.app) {
         this._updateWindows()
+        this._handleNotifications()
         this._displayProperIndicator()
       }
     }
@@ -503,6 +511,11 @@ export const TaskbarAppIcon = GObject.registerClass(
 
     // Update indicator and target for minimization animation
     updateIcon() {
+      // The icon is still on the stage while it's being destroyed. If the pointer
+      // is over it, the taskbar gets a leave event then, which can lay out the
+      // taskbar and call this.
+      if (!this.dtpPanel) return
+
       // If (for unknown reason) the actor is not on the stage the reported size
       // and position are random values, which might exceeds the integer range
       // resulting in an error when assigned to the a rect. This is a more like
@@ -531,6 +544,8 @@ export const TaskbarAppIcon = GObject.registerClass(
 
     _onAnimateAppiconHoverChanged() {
       if (SETTINGS.get_boolean('animate-appicon-hover')) {
+        if (this._iconIconBinActorAddedId) return
+
         this._container.add_style_class_name('animate-appicon-hover')
 
         // Workaround to prevent scaled icon from being ugly when it is animated on hover.
@@ -674,25 +689,31 @@ export const TaskbarAppIcon = GObject.registerClass(
         ;(this._focusedDots = new St.DrawingArea()),
           (this._unfocusedDots = new St.DrawingArea())
 
-        this._focusedDotsRepaintId = this._focusedDots.connect('repaint', () => {
-          if (!this._dashItemContainer.animatingOut)
-            // don't draw and trigger more animations if the icon is in the middle of
-            // being removed from the panel
-            this._drawRunningIndicator(
-              this._focusedDots,
-              SETTINGS.get_string('dot-style-focused'),
-              true,
-            )
-        })
+        this._focusedDotsRepaintId = this._focusedDots.connect(
+          'repaint',
+          () => {
+            if (!this._dashItemContainer.animatingOut)
+              // don't draw and trigger more animations if the icon is in the middle of
+              // being removed from the panel
+              this._drawRunningIndicator(
+                this._focusedDots,
+                SETTINGS.get_string('dot-style-focused'),
+                true,
+              )
+          },
+        )
 
-        this._unfocusedDotsRepaintId = this._unfocusedDots.connect('repaint', () => {
-          if (!this._dashItemContainer.animatingOut)
-            this._drawRunningIndicator(
-              this._unfocusedDots,
-              SETTINGS.get_string('dot-style-unfocused'),
-              false,
-            )
-        })
+        this._unfocusedDotsRepaintId = this._unfocusedDots.connect(
+          'repaint',
+          () => {
+            if (!this._dashItemContainer.animatingOut)
+              this._drawRunningIndicator(
+                this._unfocusedDots,
+                SETTINGS.get_string('dot-style-unfocused'),
+                false,
+              )
+          },
+        )
 
         this._dotsContainer.add_child(this._unfocusedDots)
 
@@ -789,17 +810,11 @@ export const TaskbarAppIcon = GObject.registerClass(
     }
 
     _updateWindowTitle() {
-      if (this._windowTitle.text != this.window.title) {
-        this._windowTitle.text = (
-          this.window.title ? this.window.title : this.app.get_name()
-        )
-          .replace(/\r?\n|\r/g, '')
-          .trim()
+      let title = (this.window.title || this.app.get_name())
+        .replace(/\r?\n|\r/g, '')
+        .trim()
 
-        if (this._focusedDots) {
-          this._displayProperIndicator()
-        }
-      }
+      if (this._windowTitle.text != title) this._windowTitle.text = title
     }
 
     _setIconStyle(isFocused) {
@@ -963,11 +978,18 @@ export const TaskbarAppIcon = GObject.registerClass(
     }
 
     _onSwitchWorkspace() {
-      if (this._isGroupApps) {
-        this._timeoutsHandler.add([T5, 0, () => this._displayProperIndicator()])
-      } else {
+      let update = () => {
+        // With isolated workspaces, the windows this icon counts change.
+        if (SETTINGS.get_boolean('isolate-workspaces')) {
+          this._updateWindows()
+          this._handleNotifications()
+        }
+
         this._displayProperIndicator()
       }
+
+      if (this._isGroupApps) this._timeoutsHandler.add([T5, 0, update])
+      else update()
     }
 
     _displayProperIndicator() {
@@ -1012,14 +1034,17 @@ export const TaskbarAppIcon = GObject.registerClass(
 
         isFocused = this._checkIfFocusedApp() && this._checkIfMonitorHasFocus()
 
-        this._timeoutsHandler.add([
-          T6,
-          0,
-          () => {
-            if (isFocused) this.add_style_class_name('focused')
-            else this.remove_style_class_name('focused')
-          },
-        ])
+        if (isFocused == this.has_style_class_name('focused'))
+          this._timeoutsHandler.remove(T6)
+        else
+          this._timeoutsHandler.add([
+            T6,
+            0,
+            () => {
+              if (isFocused) this.add_style_class_name('focused')
+              else this.remove_style_class_name('focused')
+            },
+          ])
 
         if (this._focusedIsWide) {
           newFocusedDotsSize =
@@ -1077,6 +1102,14 @@ export const TaskbarAppIcon = GObject.registerClass(
       sizeProp,
       duration,
     ) {
+      // Most focus changes don't affect this icon's indicator.
+      if (
+        !dots.get_transition(sizeProp) &&
+        dots[sizeProp] == newSize &&
+        otherDots.opacity == newOtherOpacity
+      )
+        return
+
       Utils.stopAnimations(dots)
 
       let tweenOpts = {
@@ -1648,29 +1681,103 @@ export const TaskbarAppIcon = GObject.registerClass(
     }
 
     _handleNotifications() {
-      if (!this._nWindows && !this.window) return
-
       let monitor = this.dtpPanel.panelManager.notificationsMonitor
-      let state = monitor.getState(this.app)
-      let count = 0
+      // Notifications only show on icons that have windows.
+      let state = (this._nWindows || this.window) && monitor.getState(this.app)
+      let showCount = state && SETTINGS.get_boolean('progress-show-count')
+      let total = showCount ? state.total : 0
+      let showProgress =
+        state &&
+        state['progress-visible'] &&
+        SETTINGS.get_boolean('progress-show-bar')
 
-      if (!state) return
+      this.iconAnimator[
+        `${showCount && state.urgent ? 'add' : 'remove'}Animation`
+      ](this.icon._iconBin, 'dance')
+      this.dtpPanel.intellihide?.holdForNotification(this, total > 0)
 
-      if (SETTINGS.get_boolean('progress-show-count')) {
-        this.iconAnimator[`${state.urgent ? 'add' : 'remove'}Animation`](
-          this.icon._iconBin,
-          'dance',
-        )
+      this._notificationsCount = total > 9 ? '9+' : total
+      this._maybeUpdateNumberOverlay()
+      this._updateProgressBar(showProgress ? state.progress : -1)
+    }
 
-        if (state.total) {
-          count = state.total > 9 ? '9+' : state.total
-          this.dtpPanel.intellihide.revealAndHold(Hold.NOTIFY)
-        } else this.dtpPanel.intellihide.release(Hold.NOTIFY)
+    /**
+     * Shows a progress bar over the icon, or removes it.
+     *
+     * @param {number} progress - Fraction from 0 to 1, or a negative number to
+     * remove the bar.
+     */
+    _updateProgressBar(progress) {
+      if (!(progress >= 0)) {
+        this._progressBar?.destroy()
+        this._progressBar = null
+        return
       }
 
-      this._notificationsCount = count
+      progress = Math.min(progress, 1)
 
-      this._maybeUpdateNumberOverlay()
+      if (!this._progressBar) {
+        this._progressBar = new St.DrawingArea({
+          x_expand: true,
+          y_expand: true,
+        })
+        this._progressBar.connect('repaint', () => this._drawProgressBar())
+        this._dtpIconContainer.insert_child_below(
+          this._progressBar,
+          this._numberOverlayBin,
+        )
+      } else if (progress == this._progress) return
+
+      this._progress = progress
+      this._progressBar.queue_repaint()
+    }
+
+    _drawProgressBar() {
+      let [width, height] = this._progressBar.get_surface_size()
+      let cr = this._progressBar.get_context()
+      let scaleFactor = Utils.getScaleFactor()
+      let iconSize = this.icon.iconSize * scaleFactor
+      let barWidth = Math.round(iconSize * 0.8)
+      let barHeight = Math.max(Math.round(iconSize / 10), 3 * scaleFactor)
+      let x = Math.round((width - barWidth) / 2)
+      let y = Math.round((height + iconSize) / 2 - barHeight)
+      let addRoundedBar = (left, top, length, thickness) => {
+        let radius = thickness / 2
+
+        cr.newSubPath()
+        cr.arc(
+          left + length - radius,
+          top + radius,
+          radius,
+          -Math.PI / 2,
+          Math.PI / 2,
+        )
+        cr.arc(left + radius, top + radius, radius, Math.PI / 2, Math.PI * 1.5)
+        cr.closePath()
+      }
+
+      cr.setSourceRGBA(0, 0, 0, 0.6)
+      addRoundedBar(x, y, barWidth, barHeight)
+      cr.fill()
+
+      // The filled part is the inner bar clipped to the progress.
+      cr.rectangle(
+        x + scaleFactor,
+        y,
+        (barWidth - 2 * scaleFactor) * this._progress,
+        barHeight,
+      )
+      cr.clip()
+      cr.setSourceRGBA(1, 1, 1, 0.9)
+      addRoundedBar(
+        x + scaleFactor,
+        y + scaleFactor,
+        barWidth - 2 * scaleFactor,
+        barHeight - 2 * scaleFactor,
+      )
+      cr.fill()
+
+      cr.$dispose()
     }
 
     _maybeUpdateNumberOverlay() {
@@ -1691,8 +1798,10 @@ export const TaskbarAppIcon = GObject.registerClass(
         `${showNotifications ? 'add' : 'remove'}_style_class_name`
       ]('notification-badge')
 
+      label = `${label}`
+
       if (shouldBeVisible && label !== this._numberOverlayLabel.get_text()) {
-        this._numberOverlayLabel.set_text(label.toString())
+        this._numberOverlayLabel.set_text(label)
         this._updateNumberOverlay()
       }
 
@@ -1784,7 +1893,7 @@ export function minimizeWindow(app, param, monitor) {
   for (let i = 0; i < windows.length; i++) {
     let w = windows[i]
     if (
-      w.get_workspace() == current_workspace &&
+      w.located_on_workspace(current_workspace) &&
       w.showing_on_its_workspace()
     ) {
       w.minimize()
@@ -1806,12 +1915,12 @@ export function activateAllWindows(app, monitor) {
   let w = windows[0]
   Main.activateWindow(w)
   let activeWorkspace =
-    Utils.DisplayWrapper.getWorkspaceManager().get_active_workspace_index()
+    Utils.DisplayWrapper.getWorkspaceManager().get_active_workspace()
 
   if (windows.length <= 0) return
 
   for (let i = windows.length - 1; i >= 0; i--) {
-    if (windows[i].get_workspace().index() == activeWorkspace) {
+    if (windows[i].located_on_workspace(activeWorkspace)) {
       Main.activateWindow(windows[i])
     }
   }
@@ -1845,6 +1954,7 @@ export function cycleThroughWindows(app, reversed, shouldMinimize, monitor) {
     !recentlyClickedApp ||
     recentlyClickedApp.get_id() != app.get_id() ||
     recentlyClickedAppWindows.length != app_windows.length ||
+    !recentlyClickedAppWindows.every((w) => app_windows.includes(w)) ||
     recentlyClickedAppMonitorIndex != monitor.index
   ) {
     recentlyClickedApp = app
@@ -1895,11 +2005,9 @@ export function getInterestingWindows(app, monitor, isolateMonitors) {
   // When using workspace or monitor isolation, we filter out windows
   // that are not in the current workspace or on the same monitor as the appicon
   if (SETTINGS.get_boolean('isolate-workspaces'))
-    windows = windows.filter(function (w) {
-      return (
-        w.get_workspace() && w.get_workspace() == Utils.getCurrentWorkspace()
-      )
-    })
+    windows = windows.filter((w) =>
+      w.located_on_workspace(Utils.getCurrentWorkspace()),
+    )
 
   if (
     monitor &&
@@ -1961,11 +2069,18 @@ export class TaskbarSecondaryMenu extends AppMenu.AppMenu {
     delete this._quitItem
     this._quitItem = this.addAction(_('Quit'), () => this._quitFromTaskbar())
 
-    source._signalsHandler.add([
-      SETTINGS,
-      'changed::secondarymenu-contains-showdetails',
-      () => this._setAppDetailsVisibility(source.app),
-    ])
+    source._signalsHandler.add(
+      [
+        SETTINGS,
+        'changed::secondarymenu-contains-showdetails',
+        () => this._setAppDetailsVisibility(),
+      ],
+      [
+        SETTINGS,
+        'changed::secondarymenu-contains-appmenu',
+        () => this._setAppActionsVisibility(),
+      ],
+    )
   }
 
   updateQuitItems() {
@@ -2007,6 +2122,35 @@ export class TaskbarSecondaryMenu extends AppMenu.AppMenu {
 
     // set "App Details" menu item visibility
     this._setAppDetailsVisibility()
+    this._setAppActionsVisibility()
+  }
+
+  // The actions an app declares in its desktop file make up its app menu.
+  _setAppActionsVisibility() {
+    this._actionSection.actor.visible = SETTINGS.get_boolean(
+      'secondarymenu-contains-appmenu',
+    )
+    this._updateNewWindowItem()
+  }
+
+  _updateNewWindowItem() {
+    super._updateNewWindowItem()
+
+    // GNOME hides this item when the app has its own new window action.
+    if (!this._actionSection.actor.visible)
+      this._newWindowItem.visible = !!this._app?.can_open_new_window()
+  }
+
+  destroy() {
+    super.destroy()
+
+    // GNOME Shell only drops tracked handlers for objects that have a GObject
+    // destroy signal. Menu sections don't, so drop them here or the shell keeps
+    // this menu and its icon alive.
+    ;[this._windowSection, this._actionSection].forEach((section) => {
+      this.disconnectObject(section)
+      section.disconnectObject(this)
+    })
   }
 
   _setAppDetailsVisibility() {
@@ -2080,15 +2224,9 @@ export function ItemShowLabel() {
 
   this.label.set_position(Math.round(x), Math.round(y))
 
-  let duration = Dash.DASH_ITEM_LABEL_SHOW_TIME
-
-  if (duration > 1) {
-    duration /= 1000
-  }
-
   Utils.animate(this.label, {
     opacity: 255,
-    time: duration,
+    time: LABEL_SHOW_TIME / 1000,
     transition: 'easeOutQuad',
   })
 }
@@ -2125,11 +2263,26 @@ export const ShowAppsIconWrapper = class extends EventEmitter {
     // No action on clicked (showing of the appsview is controlled elsewhere)
     this._onClicked = () => this._removeMenuTimeout()
 
-    this._actorLeaveEventId = this.actor.connect('leave-event', this._onLeaveEvent.bind(this))
-    this._actorButtonPressEventId = this.actor.connect('button-press-event', this._onButtonPress.bind(this))
-    this._actorTouchEventId = this.actor.connect('touch-event', this._onTouchEvent.bind(this))
-    this._actorClickedId = this.actor.connect('clicked', this._onClicked.bind(this))
-    this._actorPopupMenuId = this.actor.connect('popup-menu', this._onKeyboardPopupMenu.bind(this))
+    this._actorLeaveEventId = this.actor.connect(
+      'leave-event',
+      this._onLeaveEvent.bind(this),
+    )
+    this._actorButtonPressEventId = this.actor.connect(
+      'button-press-event',
+      this._onButtonPress.bind(this),
+    )
+    this._actorTouchEventId = this.actor.connect(
+      'touch-event',
+      this._onTouchEvent.bind(this),
+    )
+    this._actorClickedId = this.actor.connect(
+      'clicked',
+      this._onClicked.bind(this),
+    )
+    this._actorPopupMenuId = this.actor.connect(
+      'popup-menu',
+      this._onKeyboardPopupMenu.bind(this),
+    )
 
     this._menu = null
     this._menuManager = new PopupMenu.PopupMenuManager(this.actor)

@@ -60,6 +60,7 @@ export const PanelManager = class {
   constructor() {
     this.overview = new Overview.Overview(this)
     this._injectionManager = new InjectionManager()
+    this._monitorsRequest = 0
   }
 
   enable(reset) {
@@ -110,6 +111,10 @@ export const PanelManager = class {
     global.dashToPanel.panels = this.allPanels
     global.dashToPanel.emit('panels-created')
 
+    if (!reset)
+      this._desktopIconsUsableArea =
+        new DesktopIconsIntegration.DesktopIconsUsableAreaClass()
+
     this._setDesktopIconsMargins()
 
     this._updatePanelElementPositions()
@@ -120,9 +125,6 @@ export const PanelManager = class {
     if (reset) return
 
     this.notificationsMonitor = new NotificationsMonitor()
-
-    this._desktopIconsUsableArea =
-      new DesktopIconsIntegration.DesktopIconsUsableAreaClass()
 
     this._oldUpdatePanelBarrier = Main.layoutManager._updatePanelBarrier
     Main.layoutManager._updatePanelBarrier = (panel) => {
@@ -137,6 +139,7 @@ export const PanelManager = class {
     this._oldUpdateHotCorners = Main.layoutManager._updateHotCorners
     Main.layoutManager._updateHotCorners = newUpdateHotCorners.bind(
       Main.layoutManager,
+      this,
     )
     Main.layoutManager._updateHotCorners()
 
@@ -243,6 +246,7 @@ export const PanelManager = class {
           'changed::primary-monitor',
           'changed::multi-monitors',
           'changed::isolate-monitors',
+          'changed::isolate-monitors-with-single-panel',
           'changed::panel-positions',
           'changed::panel-lengths',
           'changed::panel-anchors',
@@ -267,6 +271,24 @@ export const PanelManager = class {
         () => this._setKeyBindings(true),
       ],
       [
+        St.TextureCache.get_default(),
+        'icon-theme-changed',
+        () => {
+          // Dominant colors come from the icons of the previous theme.
+          Utils.clearDominantColorCache()
+
+          if (
+            SETTINGS.get_boolean('dot-color-dominant') ||
+            SETTINGS.get_boolean('focus-highlight-dominant')
+          )
+            this.allPanels.forEach((p) =>
+              p.taskbar
+                .getTaskbarAppIcons()
+                .forEach((icon) => icon._settingsChangeRefresh()),
+            )
+        },
+      ],
+      [
         SETTINGS,
         'changed::panel-sizes',
         () => {
@@ -280,12 +302,18 @@ export const PanelManager = class {
         Utils.DisplayWrapper.getMonitorManager(),
         'monitors-changed',
         async () => {
-          if (Main.layoutManager.primaryMonitor) {
-            await PanelSettings.setMonitorsInfo(SETTINGS).catch((e) =>
-              console.log(e),
-            )
-            this._reset()
-          }
+          let request = ++this._monitorsRequest
+
+          if (!Main.layoutManager.primaryMonitor) return
+
+          await PanelSettings.setMonitorsInfo(SETTINGS).catch((e) =>
+            console.log(e),
+          )
+
+          // A newer monitor change or a full disable makes this reply stale. If
+          // reading the monitors failed, GNOME Shell's own list has still changed,
+          // so rebuild the panels anyway.
+          if (request == this._monitorsRequest) this._reset()
         },
       ],
     )
@@ -383,6 +411,10 @@ export const PanelManager = class {
 
     if (reset) return
 
+    this._monitorsRequest++
+    this._endOverviewSpread()
+    this._restoreOverviewMonitor()
+
     this._injectionManager.clear()
 
     this._setKeyBindings(false)
@@ -423,6 +455,14 @@ export const PanelManager = class {
     delete Main.panel.style
     this._desktopIconsUsableArea.destroy()
     this._desktopIconsUsableArea = null
+
+    Utils.clearDominantColorCache()
+
+    // GJS keeps the vfunc overrides for the life of the shell, and they hold this
+    // object. Drop the panels so that they aren't kept with it.
+    this.allPanels = []
+    this.primaryPanel = null
+    this.focusedMonitorPanel = null
   }
 
   _emptyFunc() {}
@@ -475,6 +515,7 @@ export const PanelManager = class {
     this.focusedMonitorPanel = this.allPanels.find((p) => p.monitor == monitor)
 
     if (!this.checkIfFocusedMonitor(monitor)) {
+      this._overviewConstraints ??= Main.overview._overview.get_constraints()
       Main.overview._overview.clear_constraints()
       Main.overview._overview.add_constraint(
         new Layout.MonitorConstraint({ index: monitor.index }),
@@ -494,6 +535,24 @@ export const PanelManager = class {
     }
   }
 
+  _restoreOverviewMonitor() {
+    let workspacesDisplay = Main.overview._overview._controls._workspacesDisplay
+
+    this.focusedMonitorPanel = null
+
+    // Put back the constraints that setFocusedMonitor() replaced, if it did.
+    if (this._overviewConstraints) {
+      Main.overview._overview.clear_constraints()
+      this._overviewConstraints.forEach((c) =>
+        Main.overview._overview.add_constraint(c),
+      )
+      this._overviewConstraints = null
+    }
+
+    workspacesDisplay._primaryIndex = Main.layoutManager.primaryIndex
+    Main.overview._overview._controls.layout_manager._updateWorkAreaBox()
+  }
+
   showFocusedAppInOverview(app, keepOverviewOpen) {
     if (app == this.focusedApp) {
       if (!keepOverviewOpen && Main.overview._shown) Main.overview.hide()
@@ -508,22 +567,32 @@ export const PanelManager = class {
 
     this.focusedApp = app
 
-    if (!this._signalsHandler.hasLabel('overview-spread')) {
-      let hasWorkspaces = Main.sessionMode.hasWorkspaces
+    if (!this._spread) {
+      let disabledActions = []
       let maybeDisableWorkspacesClick = () => {
         if (!isolateWorkspaces)
-          Utils.getOverviewWorkspaces().forEach(
-            (w) => (w._container.get_actions()[0].enabled = false),
-          )
+          Utils.getOverviewWorkspaces().forEach((w) => {
+            let action = w._container.get_actions()[0]
+
+            if (action?.enabled) {
+              action.enabled = false
+              disabledActions.push(action)
+            }
+          })
       }
       let isIncludedWindow = (metaWindow) =>
         !this.focusedApp ||
         tracker.get_window_app(metaWindow) == this.focusedApp
 
+      this._spread = {
+        hasWorkspaces: Main.sessionMode.hasWorkspaces,
+        isMyWindow: Workspace.prototype._isMyWindow,
+        disabledActions,
+      }
+
       Main.sessionMode.hasWorkspaces = isolateWorkspaces
       maybeDisableWorkspacesClick()
 
-      Workspace.prototype._oldIsMyWindow = Workspace.prototype._isMyWindow
       Workspace.prototype._isMyWindow = function (metaWindow) {
         if (!metaWindow) return false
 
@@ -569,14 +638,7 @@ export const PanelManager = class {
                 }
               })
 
-            this.focusedApp = null
-            this.focusedWorkspace = null
-            this._signalsHandler.removeWithLabel('overview-spread')
-
-            Main.sessionMode.hasWorkspaces = hasWorkspaces
-
-            Workspace.prototype._isMyWindow = Workspace.prototype._oldIsMyWindow
-            delete Workspace.prototype._oldIsMyWindow
+            this._endOverviewSpread()
           },
         ],
       )
@@ -601,6 +663,20 @@ export const PanelManager = class {
         metaWindows.forEach((mw) => w._doAddWindow(mw))
       })
     } else Main.overview.show()
+  }
+
+  _endOverviewSpread() {
+    if (!this._spread) return
+
+    this._signalsHandler.removeWithLabel('overview-spread')
+
+    Main.sessionMode.hasWorkspaces = this._spread.hasWorkspaces
+    Workspace.prototype._isMyWindow = this._spread.isMyWindow
+    this._spread.disabledActions.forEach((a) => (a.enabled = true))
+
+    this.focusedApp = null
+    this.focusedWorkspace = null
+    this._spread = null
   }
 
   _newSetPrimaryWorkspaceVisible(visible) {
@@ -759,11 +835,12 @@ export const PanelManager = class {
       monitor =
         monitor ||
         Main.layoutManager.findMonitorForActor(boxPointer.sourceActor)
-      let panel = Utils.find(
-        global.dashToPanel.panels,
-        (p) => p.monitor == monitor,
-      )
-      let excess = alloc.natural_size + panel.outerSize + 10 - monitor.height // 10 is arbitrary
+      let panel = this.allPanels.find((p) => p.monitor == monitor)
+      // A vertical panel doesn't take any of the monitor's height.
+      let panelHeight = panel && !panel.geom.vertical ? panel.geom.outerSize : 0
+      let excess = monitor
+        ? alloc.natural_size + panelHeight + 10 - monitor.height // 10 is arbitrary
+        : 0
 
       if (excess > 0) {
         alloc.natural_size -= excess
@@ -927,7 +1004,7 @@ export const IconAnimator = class {
   }
 }
 
-function newUpdateHotCorners() {
+function newUpdateHotCorners(panelManager) {
   // destroy old hot corners
   this.hotCorners.forEach(function (corner) {
     if (corner) corner.destroy()
@@ -1002,15 +1079,16 @@ function newUpdateHotCorners() {
 
     if (haveTopLeftCorner) {
       let corner = new Layout.HotCorner(this, monitor, cornerX, cornerY)
+      // GNOME Shell sets the size from the height of its panel box, which can
+      // hold a vertical panel, so cap it at the thickness of a top bar.
+      let maxSize = panel?.geom.innerSize || panelManager.gsTopPanelHeight
 
       corner.setBarrierSize = (size) =>
         Object.getPrototypeOf(corner).setBarrierSize.call(
           corner,
-          Math.min(size, panel.geom.gsTopPanelHeight),
+          Math.min(size, maxSize),
         )
-      corner.setBarrierSize(
-        panel ? panel.geom.innerSize : panel.geom.gsTopPanelHeight,
-      )
+      corner.setBarrierSize(maxSize)
       this.hotCorners.push(corner)
     } else {
       this.hotCorners.push(null)
@@ -1113,6 +1191,9 @@ function _newLookingGlassResize() {
     global.dashToPanel.panels,
     (p) => p.monitor == Main.layoutManager.primaryMonitor,
   )
+
+  if (!primaryMonitorPanel) return this._oldResize()
+
   let topOffset =
     primaryMonitorPanel.geom.position == St.Side.TOP
       ? primaryMonitorPanel.geom.outerSize +

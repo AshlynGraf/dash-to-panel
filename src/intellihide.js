@@ -60,6 +60,8 @@ export const Intellihide = class {
     this._panelManager = dtpPanel.panelManager
     this._proximityManager = this._panelManager.proximityManager
     this._holdStatus = Hold.NONE
+    // Icons with notifications, kept while disabled so enabling can hold.
+    this._notifyHolders = new Set()
 
     this._signalsHandler = new Utils.GlobalSignalsHandler()
     this._timeoutsHandler = new Utils.TimeoutsHandler()
@@ -98,7 +100,7 @@ export const Intellihide = class {
 
     if (this._hidesFromWindows()) {
       let watched = SETTINGS.get_boolean('intellihide-hide-from-windows')
-        ? this._panelBox.get_parent()
+        ? this._dtpPanel
         : new Mtk.Rectangle({
             x: this._monitor.x,
             y: this._monitor.y,
@@ -131,7 +133,7 @@ export const Intellihide = class {
         this._signalsHandler.add([
           this._panelBox,
           'notify::mapped',
-          () => this._hidePanel(true),
+          () => (this._holdStatus ? null : this._hidePanel(true)),
         ])
       else this._queueUpdatePanelPosition()
     } else
@@ -141,6 +143,8 @@ export const Intellihide = class {
         SETTINGS.get_int('intellihide-enable-start-delay'),
         () => this._queueUpdatePanelPosition(),
       ])
+
+    this._syncNotifyHold()
   }
 
   disable(reset) {
@@ -154,10 +158,16 @@ export const Intellihide = class {
     this._setTrackPanel(false)
     this._removeRevealMechanism()
 
+    // Stop a running animation, whose completion would queue an update after this,
+    // and forget its destination so that the panel is always fully revealed.
+    Utils.stopAnimations(this._panelBox)
+    this._animationDestination = null
     this._revealPanel(!reset)
 
     this._signalsHandler.destroy()
     this._timeoutsHandler.destroy()
+
+    Utils.setDisplayUnredirect(true, this)
   }
 
   destroy() {
@@ -167,6 +177,8 @@ export const Intellihide = class {
     if (this.enabled) {
       this.disable()
     }
+
+    this._notifyHolders.clear()
   }
 
   toggle() {
@@ -200,6 +212,31 @@ export const Intellihide = class {
       this._maybePersistHoldStatus()
       this._queueUpdatePanelPosition()
     }
+  }
+
+  /**
+   * Keeps the panel revealed while any holder has a notification.
+   *
+   * @param {object} holder - Usually the app icon showing the notification.
+   * @param {boolean} hold - Whether the holder has a notification.
+   */
+  holdForNotification(holder, hold) {
+    if (hold) this._notifyHolders.add(holder)
+    else this._notifyHolders.delete(holder)
+
+    this._syncNotifyHold()
+  }
+
+  _syncNotifyHold() {
+    let hold =
+      this._notifyHolders.size > 0 &&
+      SETTINGS.get_boolean('intellihide-show-on-notification') &&
+      NOTIFICATIONSSETTINGS.get_boolean('show-banners')
+
+    if (!this.enabled || hold == !!(this._holdStatus & Hold.NOTIFY)) return
+
+    if (hold) this.revealAndHold(Hold.NOTIFY)
+    else this.release(Hold.NOTIFY)
   }
 
   reset() {
@@ -265,16 +302,29 @@ export const Intellihide = class {
       [
         this._panelBox,
         'notify::visible',
-        () => Utils.setDisplayUnredirect(!this._panelBox.visible),
+        () => Utils.setDisplayUnredirect(!this._panelBox.visible, this),
+      ],
+      [
+        SETTINGS,
+        'changed::intellihide-show-on-notification',
+        () => this._syncNotifyHold(),
+      ],
+      [
+        NOTIFICATIONSSETTINGS,
+        'changed::show-banners',
+        () => this._syncNotifyHold(),
       ],
     )
+
+    Utils.setDisplayUnredirect(!this._panelBox.visible, this)
   }
 
   _setTrackPanel(enable) {
     let actorData = Utils.getTrackedActorData(this._panelBox)
 
     actorData.affectsStruts = !enable
-    actorData.trackFullscreen = !enable
+    // Panel._adjustForOverview() turns this back on after the overview.
+    actorData.trackFullscreen = !enable && !Main.overview.visibleTarget
 
     this._panelBox.visible = enable ? enable : this._panelBox.visible
 
@@ -308,20 +358,30 @@ export const Intellihide = class {
       ])
     }
 
-    PointerWatcher.getPointerWatcher().then(
-      (w) =>
-        (this._pointerWatch = w.addWatch(CHECK_POINTER_MS, (x, y) =>
+    let request = {}
+
+    this._pointerWatchRequest = request
+
+    PointerWatcher.getPointerWatcher().then((w) => {
+      // The reveal mechanism was removed while the watcher was loading.
+      if (this._pointerWatchRequest !== request) return
+
+      this._pointerWatchRequest = null
+      this._pointerWatch = {
+        watcher: w,
+        watch: w.addWatch(CHECK_POINTER_MS, (x, y) =>
           this._checkMousePointer(x, y),
-        )),
-    )
+        ),
+      }
+    })
   }
 
   _removeRevealMechanism() {
+    this._pointerWatchRequest = null
+
     if (this._pointerWatch) {
-      PointerWatcher.getPointerWatcher().then((w) => {
-        w._removeWatch(this._pointerWatch)
-        this._pointerWatch = 0
-      })
+      this._pointerWatch.watcher._removeWatch(this._pointerWatch.watch)
+      this._pointerWatch = null
     }
 
     if (this._pressureBarrier) {
@@ -396,7 +456,10 @@ export const Intellihide = class {
     let geom = this._dtpPanel.geom
     let position = geom.position
     let varCoordX1 = this._monitor.x
-    let varCoordY1 = this._monitor.y + geom.gsTopPanelHeight // if vertical, ignore the original GS panel if present
+    // A vertical panel starts below the kept GNOME Shell top bar. A top panel
+    // is revealed from the top edge of the monitor, above that bar.
+    let varCoordY1 =
+      this._monitor.y + (geom.vertical ? geom.gsTopPanelHeight : 0)
     let varOffset = {}
 
     if (geom.dockMode && SETTINGS.get_boolean(limitSizeSetting)) {

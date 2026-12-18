@@ -91,7 +91,13 @@ function setShortcut(settings, shortcutName) {
   }
 }
 
-function checkHotkeyPrefix(settings) {
+function checkHotkeyPrefix(windowSettings) {
+  // The window's settings are shared, and delay() would also hold back the
+  // writes made through them later, so batch these writes on their own.
+  let settings = new Gio.Settings({
+    settings_schema: windowSettings.settings_schema,
+  })
+
   settings.delay()
 
   let hotkeyPrefix = settings.get_string('hotkey-prefix-text')

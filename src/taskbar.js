@@ -48,7 +48,8 @@ const SearchController = Main.overview.searchController
 export var hotkeyAppNumbers = {}
 
 export const DASH_ANIMATION_TIME = 0.2 // Dash.DASH_ANIMATION_TIME is now private
-const DASH_ITEM_HOVER_TIMEOUT = 0.3 // Dash.DASH_ITEM_HOVER_TIMEOUT is now private
+// Milliseconds, matching the private Dash.DASH_ITEM_HOVER_TIMEOUT.
+const DASH_ITEM_HOVER_TIMEOUT = 300
 export const MIN_ICON_SIZE = 4
 
 const T1 = 'ensureAppIconVisibilityTimeout'
@@ -68,52 +69,74 @@ export function extendDashItemContainer(dashItemContainer) {
   dashItemContainer.showLabel = AppIcons.ItemShowLabel
 }
 
+const ICON_ANIMATION_KEYS = [
+  'animate-appicon-hover',
+  'animate-appicon-hover-animation-type',
+  'animate-appicon-hover-animation-convexity',
+  'animate-appicon-hover-animation-duration',
+  'animate-appicon-hover-animation-extent',
+  'animate-appicon-hover-animation-rotation',
+  'animate-appicon-hover-animation-travel',
+  'animate-appicon-hover-animation-zoom',
+]
+
+// The hover animation settings, read on first use and kept until one of them
+// changes.
 const iconAnimationSettings = {
-  _getDictValue(key) {
-    let type = SETTINGS.get_string('animate-appicon-hover-animation-type')
-    return SETTINGS.get_value(key).deep_unpack()[type] || 0
+  _values: null,
+
+  clear() {
+    this._values = null
+  },
+
+  _get(name) {
+    if (!this._values) {
+      let type = SETTINGS.get_string('animate-appicon-hover-animation-type')
+      let getDictValue = (key) =>
+        SETTINGS.get_value(
+          `animate-appicon-hover-animation-${key}`,
+        ).deep_unpack()[type] || 0
+
+      this._values = {
+        type: SETTINGS.get_boolean('animate-appicon-hover') ? type : '',
+        convexity: Math.max(0, getDictValue('convexity')),
+        duration: getDictValue('duration'),
+        extent: Math.max(1, getDictValue('extent')),
+        rotation: getDictValue('rotation'),
+        travel: Math.max(-1, getDictValue('travel')),
+        zoom: Math.max(0.5, getDictValue('zoom')),
+      }
+    }
+
+    return this._values[name]
   },
 
   get type() {
-    if (!SETTINGS.get_boolean('animate-appicon-hover')) return ''
-
-    return SETTINGS.get_string('animate-appicon-hover-animation-type')
+    return this._get('type')
   },
 
   get convexity() {
-    return Math.max(
-      0,
-      this._getDictValue('animate-appicon-hover-animation-convexity'),
-    )
+    return this._get('convexity')
   },
 
   get duration() {
-    return this._getDictValue('animate-appicon-hover-animation-duration')
+    return this._get('duration')
   },
 
   get extent() {
-    return Math.max(
-      1,
-      this._getDictValue('animate-appicon-hover-animation-extent'),
-    )
+    return this._get('extent')
   },
 
   get rotation() {
-    return this._getDictValue('animate-appicon-hover-animation-rotation')
+    return this._get('rotation')
   },
 
   get travel() {
-    return Math.max(
-      -1,
-      this._getDictValue('animate-appicon-hover-animation-travel'),
-    )
+    return this._get('travel')
   },
 
   get zoom() {
-    return Math.max(
-      0.5,
-      this._getDictValue('animate-appicon-hover-animation-zoom'),
-    )
+    return this._get('zoom')
   },
 }
 
@@ -346,7 +369,23 @@ export const Taskbar = class extends EventEmitter {
 
     this.iconAnimator = new PanelManager.IconAnimator(this.dtpPanel.panel)
 
+    // The settings may have changed while no taskbar was watching them.
+    iconAnimationSettings.clear()
+
     this._signalsHandler.add(
+      [
+        SETTINGS,
+        ICON_ANIMATION_KEYS.map((key) => `changed::${key}`),
+        (settings, key) => {
+          iconAnimationSettings.clear()
+
+          if (
+            key == 'animate-appicon-hover' ||
+            key == 'animate-appicon-hover-animation-type'
+          )
+            this._resetIconAnimations()
+        },
+      ],
       [this.dtpPanel.panel, 'notify::height', () => this._queueRedisplay()],
       [this.dtpPanel.panel, 'notify::width', () => this._queueRedisplay()],
       [
@@ -451,12 +490,27 @@ export const Taskbar = class extends EventEmitter {
       this._waitIdleId = 0
     }
 
+    // GNOME Shell keeps drag monitors in a module list until they're removed.
+    if (this._dragMonitor) {
+      DND.removeDragMonitor(this._dragMonitor)
+      this._dragMonitor = null
+    }
+
+    // An app grid icon being dragged keeps the placeholder made for it.
+    if (this._dragInfo?.[1]._dashItemContainer instanceof DragPlaceholderItem)
+      delete this._dragInfo[1]._dashItemContainer
+
+    this._dragInfo = null
+
     this._timeoutsHandler.destroy()
     this.iconAnimator.destroy()
 
     this._signalsHandler.destroy()
     this._signalsHandler = 0
 
+    // The raised clones are connected to the scroll view's adjustment, which is
+    // disposed before the icons are.
+    this._resetIconAnimations()
     this._container.destroy()
 
     this.previewMenu.disable()
@@ -472,9 +526,24 @@ export const Taskbar = class extends EventEmitter {
     })
   }
 
+  // Puts every item back in place at once, without animating.
+  _resetIconAnimations() {
+    this._getTaskbarIcons(true).forEach((item) => {
+      // Drag placeholders aren't animated.
+      if (!(item instanceof TaskbarItemContainer)) return
+
+      item._dropRaisedClone()
+      item.remove_transition('translation-x')
+      item.remove_transition('translation-y')
+      item.translation_x = item.translation_y = 0
+    })
+  }
+
   _updateIconAnimations(pointerX, pointerY) {
     this._iconAnimationTimestamp = Date.now()
     let type = iconAnimationSettings.type
+    let extent = iconAnimationSettings.extent
+    let convexity = iconAnimationSettings.convexity
     let vertical = this.dtpPanel.geom.vertical
 
     if (!pointerX || !pointerY) [pointerX, pointerY] = global.get_pointer()
@@ -486,7 +555,7 @@ export const Taskbar = class extends EventEmitter {
       let size = vertical ? height : width
       let difference = vertical ? pointerY - centerY : pointerX - centerX
       let distance = Math.abs(difference)
-      let maxDistance = (iconAnimationSettings.extent / 2) * size
+      let maxDistance = (extent / 2) * size
 
       if (type == 'PLANK') {
         // Make the position stable for items that are far from the pointer.
@@ -503,7 +572,7 @@ export const Taskbar = class extends EventEmitter {
 
       if (distance <= maxDistance) {
         let level = (maxDistance - distance) / maxDistance
-        level = Math.pow(level, iconAnimationSettings.convexity)
+        level = Math.pow(level, convexity)
         item.raise(level)
       } else {
         item.raise(0)
@@ -512,15 +581,17 @@ export const Taskbar = class extends EventEmitter {
   }
 
   _onLeaveEvent(actor) {
-    let [stageX, stageY] = global.get_pointer()
-    let [success, x, y] = actor.transform_stage_point(stageX, stageY)
     if (
-      success &&
-      !actor.allocation.contains(x, y) &&
-      (iconAnimationSettings.type == 'RIPPLE' ||
-        iconAnimationSettings.type == 'PLANK')
-    )
-      this._dropIconAnimations()
+      iconAnimationSettings.type == 'RIPPLE' ||
+      iconAnimationSettings.type == 'PLANK'
+    ) {
+      let [stageX, stageY] = global.get_pointer()
+      // This lays out the stage if a layout is pending.
+      let [success, x, y] = actor.transform_stage_point(stageX, stageY)
+
+      if (success && !actor.allocation.contains(x, y))
+        this._dropIconAnimations()
+    }
 
     return Clutter.EVENT_PROPAGATE
   }
@@ -601,7 +672,7 @@ export const Taskbar = class extends EventEmitter {
 
       if (initial != this.fullScrollView && !this._waitIdleId) {
         this._waitIdleId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
-          this._getAppIcons().forEach((a) => a.updateTitleStyle())
+          this.getTaskbarAppIcons().forEach((a) => a.updateTitleStyle())
           this._waitIdleId = 0
 
           return GLib.SOURCE_REMOVE
@@ -683,7 +754,7 @@ export const Taskbar = class extends EventEmitter {
     let cssFuncName = (show ? 'add' : 'remove') + '_style_class_name'
 
     if (this.showFavorites)
-      this._getAppIcons()
+      this.getTaskbarAppIcons()
         .filter(
           (appIcon) =>
             (this.usingLaunchers && appIcon.isLauncher) ||
@@ -770,80 +841,98 @@ export const Taskbar = class extends EventEmitter {
 
     let appIconSignalIds = []
     let draggableSignalIds = []
+    // GNOME Shell clears _draggable when the icon is destroyed.
+    let draggable = appIcon._draggable
 
-    appIconSignalIds.push(appIcon.connect('menu-state-changed', (appIcon, opened) => {
-      this._itemMenuStateChanged(item, opened)
-    }))
+    appIconSignalIds.push(
+      appIcon.connect('menu-state-changed', (appIcon, opened) => {
+        this._itemMenuStateChanged(item, opened)
+      }),
+    )
 
-    if (appIcon._draggable) {
-      draggableSignalIds.push(appIcon._draggable.connect('drag-begin', () => {
-        appIcon.opacity = 0
-        appIcon.isDragged = 1
-        this._dropIconAnimations()
-      }))
-      draggableSignalIds.push(appIcon._draggable.connect('drag-end', () => {
-        appIcon.opacity = 255
-        delete appIcon.isDragged
-        this._updateAppIcons()
-      }))
+    if (draggable) {
+      draggableSignalIds.push(
+        draggable.connect('drag-begin', () => {
+          appIcon.opacity = 0
+          appIcon.isDragged = 1
+          this._dropIconAnimations()
+        }),
+      )
+      draggableSignalIds.push(
+        draggable.connect('drag-end', () => {
+          appIcon.opacity = 255
+          delete appIcon.isDragged
+          this._updateAppIcons()
+        }),
+      )
     }
 
-    appIconSignalIds.push(appIcon.connect('notify::hover', () => {
-      if (appIcon.hover) {
-        this._timeoutsHandler.add([
-          T1,
-          100,
-          () =>
-            Utils.ensureActorVisibleInScrollView(
-              this._scrollView,
-              appIcon,
-              this._scrollView._dtpFadeSize,
-            ),
-        ])
+    appIconSignalIds.push(
+      appIcon.connect('notify::hover', () => {
+        if (appIcon.hover) {
+          this._timeoutsHandler.add([
+            T1,
+            100,
+            () =>
+              Utils.ensureActorVisibleInScrollView(
+                this._scrollView,
+                appIcon,
+                this._scrollView._dtpFadeSize,
+              ),
+          ])
 
-        if (!appIcon.isDragged && iconAnimationSettings.type == 'SIMPLE')
-          appIcon.get_parent().raise(1)
-        else if (
-          !appIcon.isDragged &&
-          (iconAnimationSettings.type == 'RIPPLE' ||
-            iconAnimationSettings.type == 'PLANK')
+          if (!appIcon.isDragged && iconAnimationSettings.type == 'SIMPLE')
+            appIcon.get_parent().raise(1)
+          else if (
+            !appIcon.isDragged &&
+            (iconAnimationSettings.type == 'RIPPLE' ||
+              iconAnimationSettings.type == 'PLANK')
+          )
+            this._updateIconAnimations()
+        } else {
+          this._timeoutsHandler.remove(T1)
+
+          if (!appIcon.isDragged && iconAnimationSettings.type == 'SIMPLE')
+            appIcon.get_parent().raise(0)
+        }
+      }),
+    )
+
+    appIconSignalIds.push(
+      appIcon.connect('clicked', (actor) => {
+        Utils.ensureActorVisibleInScrollView(
+          this._scrollView,
+          actor,
+          this._scrollView._dtpFadeSize,
         )
-          this._updateIconAnimations()
-      } else {
-        this._timeoutsHandler.remove(T1)
+      }),
+    )
 
-        if (!appIcon.isDragged && iconAnimationSettings.type == 'SIMPLE')
-          appIcon.get_parent().raise(0)
-      }
-    }))
+    appIconSignalIds.push(
+      appIcon.connect('key-focus-in', (actor) => {
+        let [x_shift, y_shift] = Utils.ensureActorVisibleInScrollView(
+          this._scrollView,
+          actor,
+          this._scrollView._dtpFadeSize,
+        )
 
-    appIconSignalIds.push(appIcon.connect('clicked', (actor) => {
-      Utils.ensureActorVisibleInScrollView(
-        this._scrollView,
-        actor,
-        this._scrollView._dtpFadeSize,
-      )
-    }))
-
-    appIconSignalIds.push(appIcon.connect('key-focus-in', (actor) => {
-      let [x_shift, y_shift] = Utils.ensureActorVisibleInScrollView(
-        this._scrollView,
-        actor,
-        this._scrollView._dtpFadeSize,
-      )
-
-      // This signal is triggered also by mouse click. The popup menu is opened at the original
-      // coordinates. Thus correct for the shift which is going to be applied to the scrollview.
-      if (appIcon._menu) {
-        appIcon._menu._boxPointer.xOffset = -x_shift
-        appIcon._menu._boxPointer.yOffset = -y_shift
-      }
-    }))
+        // This signal is triggered also by mouse click. The popup menu is opened at the original
+        // coordinates. Thus correct for the shift which is going to be applied to the scrollview.
+        if (appIcon._menu) {
+          appIcon._menu._boxPointer.xOffset = -x_shift
+          appIcon._menu._boxPointer.yOffset = -y_shift
+        }
+      }),
+    )
 
     appIcon.connect('destroy', () => {
-      appIconSignalIds.forEach(id => appIcon.disconnect(id))
-      if (appIcon._draggable) {
-        draggableSignalIds.forEach(id => appIcon._draggable.disconnect(id))
+      appIconSignalIds.forEach((id) => appIcon.disconnect(id))
+      draggableSignalIds.forEach((id) => draggable.disconnect(id))
+
+      // The scroll and label timeouts of the hovered icon would use it.
+      if (appIcon.hover) {
+        this._timeoutsHandler.remove(T1)
+        this._timeoutsHandler.remove(T2)
       }
     })
 
@@ -868,6 +957,14 @@ export const Taskbar = class extends EventEmitter {
     })
   }
 
+  // _getAppIcons() without the drag placeholder, which stands for an icon of the
+  // app grid that has none of the taskbar icon methods.
+  getTaskbarAppIcons() {
+    return this._getAppIcons().filter(
+      (icon) => icon.constructor === AppIcons.TaskbarAppIcon,
+    )
+  }
+
   _getTaskbarIcons(includeAnimated) {
     return this._box.get_children().filter(function (actor) {
       return (
@@ -880,13 +977,7 @@ export const Taskbar = class extends EventEmitter {
   }
 
   _updateAppIcons() {
-    let appIcons = this._getAppIcons()
-
-    appIcons
-      .filter((icon) => icon.constructor === AppIcons.TaskbarAppIcon)
-      .forEach((icon) => {
-        icon.updateIcon()
-      })
+    this.getTaskbarAppIcons().forEach((icon) => icon.updateIcon())
   }
 
   _itemMenuStateChanged(item, opened) {
@@ -1220,7 +1311,7 @@ export const Taskbar = class extends EventEmitter {
 
     if (this.dtpPanel.isPrimary) hotkeyAppNumbers = {}
 
-    this._getAppIcons().forEach((icon) => {
+    this.getTaskbarAppIcons().forEach((icon) => {
       if (
         this.dtpPanel.isPrimary &&
         (!hotkeyAppNumbers[icon.app] || this.allowSplitApps)
@@ -1240,14 +1331,15 @@ export const Taskbar = class extends EventEmitter {
 
     if (
       SETTINGS.get_boolean('hot-keys') &&
-      SETTINGS.get_string('hotkeys-overlay-combo') === 'ALWAYS'
+      SETTINGS.get_string('hotkeys-overlay-combo') === 'ALWAYS' &&
+      (this.dtpPanel.isPrimary ||
+        SETTINGS.get_boolean('shortcut-overlay-on-secondary'))
     )
       this.toggleHotkeysNumberOverlay(true)
   }
 
   toggleHotkeysNumberOverlay(activate) {
-    let appIcons = this._getAppIcons()
-    appIcons.forEach(function (icon) {
+    this.getTaskbarAppIcons().forEach((icon) => {
       icon.toggleHotkeysNumberOverlay(
         activate ? SETTINGS.get_string('hotkeys-overlay-combo') : false,
       )
@@ -1533,7 +1625,7 @@ export const Taskbar = class extends EventEmitter {
   }
 
   popupFocusedAppSecondaryMenu() {
-    let appIcons = this._getAppIcons()
+    let appIcons = this.getTaskbarAppIcons()
 
     for (let i in appIcons) {
       if (appIcons[i].app == tracker.focus_app) {
@@ -1563,6 +1655,7 @@ export const TaskbarItemContainer = GObject.registerClass(
     _init() {
       super._init()
       this.x_expand = this.y_expand = false
+      this.connect('destroy', () => this._dropRaisedClone())
     }
 
     vfunc_allocate(box) {
@@ -1590,12 +1683,29 @@ export const TaskbarItemContainer = GObject.registerClass(
     // In case appIcon is removed from the taskbar while it is hovered,
     // restore opacity before dashItemContainer.animateOutAndDestroy does the destroy animation.
     animateOutAndDestroy() {
-      if (this._raisedClone) {
-        this._raisedClone.source.opacity = 255
-        this._raisedClone.destroy()
-      }
+      this._dropRaisedClone()
 
       super.animateOutAndDestroy()
+    }
+
+    /**
+     * Destroys the raised clone, if any, and shows the icon again. The clone is
+     * in Main.uiGroup, so it isn't destroyed with this item.
+     */
+    _dropRaisedClone() {
+      if (!this._raisedClone) return
+
+      // GNOME Shell destroys the icon first when this item is destroyed.
+      let source = this._raisedClone.source
+
+      if (source) source.opacity = 255
+
+      this._raisedCloneDisconnect()
+      this._raisedCloneContainer.destroy()
+
+      delete this._raisedClone
+      delete this._raisedCloneContainer
+      delete this._raisedCloneDisconnect
     }
 
     // For ItemShowLabel
@@ -1663,16 +1773,12 @@ export const TaskbarItemContainer = GObject.registerClass(
 
       // The clone itself
       this._raisedClone = cloneButton.child
-      this._raisedClone.connect('destroy', () => {
+      this._raisedCloneContainer = cloneContainer
+      this._raisedCloneDisconnect = () => {
         propertyBinding.unbind()
         adjustment.disconnect(adjustmentChangedId)
         taskbarBox.disconnect(taskbarBoxAllocationChangedId)
-        GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
-          cloneContainer.destroy()
-          return GLib.SOURCE_REMOVE
-        })
-        delete this._raisedClone
-      })
+      }
 
       this._raisedClone.source.opacity = 0
       Main.uiGroup.add_child(cloneContainer)
@@ -1741,11 +1847,7 @@ export const TaskbarItemContainer = GObject.registerClass(
         time: time,
         transition: 'easeOutQuad',
         onComplete: () => {
-          if (!level) {
-            this._raisedClone.source.opacity = 255
-            this._raisedClone.destroy()
-            delete this._raisedClone
-          }
+          if (!level) this._dropRaisedClone()
         },
       }
       options[vertical ? 'translation_x' : 'translation_y'] =

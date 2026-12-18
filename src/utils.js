@@ -164,7 +164,12 @@ export const TimeoutsHandler = class extends BasicHandler {
       return GLib.SOURCE_REMOVE
     })
 
-    return [[name]]
+    // The timeout id lives on this[name], so each name is only stored once.
+    let isStored = Object.values(this._storage).some((handlers) =>
+      handlers.some((h) => h[0] == name),
+    )
+
+    return isStored ? [] : [[name]]
   }
 
   remove(name) {
@@ -223,24 +228,32 @@ export const DisplayWrapper = {
   },
 }
 
-let unredirectEnabled = true
-export const setDisplayUnredirect = (enable) => {
+// Unredirect stays disabled while any holder needs it disabled. The compositor
+// counts its disable calls, so it is called once on the first hold and once on
+// the last release.
+let unredirectHolders = new Set()
+export const setDisplayUnredirect = (enable, holder) => {
   let gsVersion = Config.PACKAGE_VERSION
 
   if (gsVersion < '50' && !Meta.is_wayland_compositor()) return
 
-  let v48 = gsVersion >= '48'
+  let wasEnabled = !unredirectHolders.size
 
-  if (enable && !unredirectEnabled)
-    v48
+  if (enable) unredirectHolders.delete(holder)
+  else unredirectHolders.add(holder)
+
+  let isEnabled = !unredirectHolders.size
+
+  if (wasEnabled == isEnabled) return
+
+  if (gsVersion >= '48')
+    isEnabled
       ? global.compositor.enable_unredirect()
-      : Meta.enable_unredirect_for_display(global.display)
-  else if (!enable && unredirectEnabled)
-    v48
-      ? global.compositor.disable_unredirect()
+      : global.compositor.disable_unredirect()
+  else
+    isEnabled
+      ? Meta.enable_unredirect_for_display(global.display)
       : Meta.disable_unredirect_for_display(global.display)
-
-  unredirectEnabled = enable
 }
 
 export const getSystemMenuInfo = function () {
@@ -356,12 +369,12 @@ export const setClip = function (actor, x, y, width, height, offsetX, offsetY) {
   actor.set_size(width, height)
 }
 
-export const addKeybinding = function (key, settings, handler, modes) {
+export const addKeybinding = function (key, settings, handler, modes, flags) {
   if (!Main.wm._allowedKeybindings[key]) {
     Main.wm.addKeybinding(
       key,
       settings,
-      Meta.KeyBindingFlags.NONE,
+      flags ?? Meta.KeyBindingFlags.NONE,
       modes || Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW,
       handler,
     )
@@ -749,11 +762,7 @@ export const ColorUtils = {
     // Accept either (r,g,b) independently or {r:r, g:g, b:b} object.
     // Return {h:h, s:s, v:v} object.
 
-    if (arguments.length === 1) {
-      r = r.r
-      g = r.g
-      b = r.b
-    }
+    if (arguments.length === 1) ({ r, g, b } = r)
 
     let h, s, v
 
@@ -783,6 +792,12 @@ let iconCacheMap = new Map()
 const MAX_CACHED_ITEMS = 1000
 const BATCH_SIZE_TO_DELETE = 50
 const DOMINANT_COLOR_ICON_SIZE = 64
+
+/** Forget the colors read from icons, for example after an icon theme change. */
+export function clearDominantColorCache() {
+  iconCacheMap.clear()
+  themeLoader = null
+}
 
 export const DominantColorExtractor = class {
   constructor(app) {
@@ -839,60 +854,65 @@ export const DominantColorExtractor = class {
    * so it more or less works the same way.
    */
   _getColorPalette() {
-    if (iconCacheMap.get(this._app.get_id())) {
-      // We already know the answer
-      return iconCacheMap.get(this._app.get_id())
+    let appId = this._app.get_id()
+
+    // A null entry is an icon that couldn't be read. Keep it so that each
+    // indicator update doesn't try again.
+    if (iconCacheMap.has(appId)) return iconCacheMap.get(appId)
+
+    let pixBuf = null
+
+    try {
+      pixBuf = this._getIconPixBuf()
+    } catch (e) {
+      console.log(`Error reading the icon of ${appId}: ${e}`)
     }
 
-    let pixBuf = this._getIconPixBuf()
-    if (pixBuf == null) return null
+    if (pixBuf == null) {
+      this._cachePalette(appId, null)
+      return null
+    }
 
     let pixels = pixBuf.get_pixels()
+    let width = pixBuf.get_width()
+    let height = pixBuf.get_height()
+    let rowStride = pixBuf.get_rowstride()
+    let nChannels = pixBuf.get_n_channels()
+    let hasAlpha = pixBuf.get_has_alpha()
 
     let total = 0,
       rTotal = 0,
       gTotal = 0,
       bTotal = 0
 
-    let resample_y = 1,
-      resample_x = 1
+    // Icons at least twice the desired size are sampled on a grid, so that
+    // about DOMINANT_COLOR_ICON_SIZE pixels are read in each direction.
+    let stepX =
+      width >= 2 * DOMINANT_COLOR_ICON_SIZE
+        ? Math.floor(width / DOMINANT_COLOR_ICON_SIZE)
+        : 1
+    let stepY =
+      height >= 2 * DOMINANT_COLOR_ICON_SIZE
+        ? Math.floor(height / DOMINANT_COLOR_ICON_SIZE)
+        : 1
 
-    // Resampling of large icons
-    // We resample icons larger than twice the desired size, as the resampling
-    // to a size s
-    // DOMINANT_COLOR_ICON_SIZE < s < 2*DOMINANT_COLOR_ICON_SIZE,
-    // most of the case exactly DOMINANT_COLOR_ICON_SIZE as the icon size is tipycally
-    // a multiple of it.
-    let width = pixBuf.get_width()
-    let height = pixBuf.get_height()
+    for (let y = 0; y < height; y += stepY) {
+      for (let x = 0; x < width; x += stepX) {
+        let offset = y * rowStride + x * nChannels
+        let r = pixels[offset],
+          g = pixels[offset + 1],
+          b = pixels[offset + 2],
+          a = hasAlpha ? pixels[offset + 3] : 255
 
-    // Resample
-    if (height >= 2 * DOMINANT_COLOR_ICON_SIZE)
-      resample_y = Math.floor(height / DOMINANT_COLOR_ICON_SIZE)
+        let saturation = Math.max(r, g, b) - Math.min(r, g, b)
+        let relevance = 0.1 * 255 * 255 + 0.9 * a * saturation
 
-    if (width >= 2 * DOMINANT_COLOR_ICON_SIZE)
-      resample_x = Math.floor(width / DOMINANT_COLOR_ICON_SIZE)
+        rTotal += r * relevance
+        gTotal += g * relevance
+        bTotal += b * relevance
 
-    if (resample_x !== 1 || resample_y !== 1)
-      pixels = this._resamplePixels(pixels, resample_x, resample_y)
-
-    // computing the limit outside the for (where it would be repeated at each iteration)
-    // for performance reasons
-    let limit = pixels.length
-    for (let offset = 0; offset < limit; offset += 4) {
-      let r = pixels[offset],
-        g = pixels[offset + 1],
-        b = pixels[offset + 2],
-        a = pixels[offset + 3]
-
-      let saturation = Math.max(r, g, b) - Math.min(r, g, b)
-      let relevance = 0.1 * 255 * 255 + 0.9 * a * saturation
-
-      rTotal += r * relevance
-      gTotal += g * relevance
-      bTotal += b * relevance
-
-      total += relevance
+        total += relevance
+      }
     }
 
     total = total * 255
@@ -915,6 +935,12 @@ export const DominantColorExtractor = class {
       darker: ColorUtils.colorLuminance(rgb.r, rgb.g, rgb.b, -0.5),
     }
 
+    this._cachePalette(appId, backgroundColor)
+
+    return backgroundColor
+  }
+
+  _cachePalette(appId, palette) {
     if (iconCacheMap.size >= MAX_CACHED_ITEMS) {
       //delete oldest cached values (which are in order of insertions)
       let ctr = 0
@@ -924,37 +950,7 @@ export const DominantColorExtractor = class {
       }
     }
 
-    iconCacheMap.set(this._app.get_id(), backgroundColor)
-
-    return backgroundColor
-  }
-
-  /**
-   * Downsample large icons before scanning for the backlight color to
-   * improve performance.
-   *
-   * @param pixBuf
-   * @param pixels
-   * @param resampleX
-   * @param resampleY
-   *
-   * @return [];
-   */
-  _resamplePixels(pixels, resampleX, resampleY) {
-    let resampledPixels = []
-    // computing the limit outside the for (where it would be repeated at each iteration)
-    // for performance reasons
-    let limit = pixels.length / (resampleX * resampleY) / 4
-    for (let i = 0; i < limit; i++) {
-      let pixel = i * resampleX * resampleY
-
-      resampledPixels.push(pixels[pixel * 4])
-      resampledPixels.push(pixels[pixel * 4 + 1])
-      resampledPixels.push(pixels[pixel * 4 + 2])
-      resampledPixels.push(pixels[pixel * 4 + 3])
-    }
-
-    return resampledPixels
+    iconCacheMap.set(appId, palette)
   }
 }
 

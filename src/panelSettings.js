@@ -40,6 +40,7 @@ let useCache = false
 let cache = {}
 let monitorIdToIndex = {}
 let monitorIndexToId = {}
+let monitorsRequest = 0
 
 export var displayConfigProxy = null
 export var availableMonitors = []
@@ -55,8 +56,11 @@ export async function init(settings) {
   await setMonitorsInfo(settings)
 }
 
-export async function disable(settings) {
+export function disable(settings) {
   settings.disconnect(prefsOpenedId)
+
+  // A display state reply that arrives after this point is discarded.
+  monitorsRequest++
 }
 
 export function clearCache(setting) {
@@ -217,20 +221,28 @@ export function getPrimaryIndex(dtpPrimaryId) {
   if (dtpPrimaryId in monitorIdToIndex) return monitorIdToIndex[dtpPrimaryId]
 
   if (dtpPrimaryId.match(/^\d{1,2}$/) && availableMonitors[dtpPrimaryId])
-    return dtpPrimaryId
+    return parseInt(dtpPrimaryId)
 
   return availableMonitors.findIndex((am) => am.primary)
 }
 
+/**
+ * Reads the monitors from Mutter. Resolves to true when the result is
+ * published, or to false when a newer request or disable() made it stale.
+ */
 export function setMonitorsInfo(settings) {
+  let request = ++monitorsRequest
+
   return new Promise((resolve, reject) => {
     try {
       let monitorInfos = []
+      let idToIndex = {}
+      let indexToId = {}
       let saveMonitorState = (proxy) => {
         proxy.GetCurrentStateRemote((displayInfo, e) => {
-          if (e) return reject(`Error getting display state: ${e}`)
+          if (request != monitorsRequest) return resolve(false)
 
-          let ids = {}
+          if (e) return reject(`Error getting display state: ${e}`)
 
           //https://gitlab.gnome.org/GNOME/mutter/-/blob/main/data/dbus-interfaces/org.gnome.Mutter.DisplayConfig.xml#L347
           displayInfo[2].forEach((logicalMonitor, i) => {
@@ -243,7 +255,8 @@ export function setMonitorsInfo(settings) {
             // worst case scenario, resort to using the dumbass index
             if (vendor && serial) id = `${vendor}-${serial}`
 
-            if (ids[id]) id = connector && !ids[connector] ? connector : i
+            if (id in idToIndex)
+              id = connector && !(connector in idToIndex) ? connector : i
 
             monitorInfos.push({
               id,
@@ -251,14 +264,17 @@ export function setMonitorsInfo(settings) {
               primary,
             })
 
-            monitorIdToIndex[id] = i
-            monitorIndexToId[i] = id
-            ids[id] = 1
+            idToIndex[id] = i
+            indexToId[i] = id
           })
 
+          // Build the maps from scratch so that an unplugged monitor's id
+          // doesn't keep pointing at an index another monitor now uses.
+          monitorIdToIndex = idToIndex
+          monitorIndexToId = indexToId
           _saveMonitors(settings, monitorInfos)
 
-          resolve()
+          resolve(true)
         })
       }
 
@@ -268,7 +284,10 @@ export function setMonitorsInfo(settings) {
           'org.gnome.Mutter.DisplayConfig',
           '/org/gnome/Mutter/DisplayConfig',
           (proxy, e) => {
-            if (e) return reject(`Error creating display proxy: ${e}`)
+            if (e) {
+              displayConfigProxy = null
+              return reject(`Error creating display proxy: ${e}`)
+            }
 
             saveMonitorState(proxy)
           },

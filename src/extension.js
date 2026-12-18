@@ -36,9 +36,10 @@ import * as Utils from './utils.js'
 
 const UBUNTU_DOCK_UUID = 'ubuntu-dock@ubuntu.com'
 
-let panelManager
+let panelManager = null
 let startupCompleteHandler
 let ubuntuDockDelayId = 0
+let enableCount = 0
 
 export let DTP_EXTENSION = null
 export let SETTINGS = null
@@ -60,6 +61,8 @@ export default class DashToPanelExtension extends Extension {
   }
 
   async enable() {
+    let enableId = ++enableCount
+
     DTP_EXTENSION = this
     SETTINGS = this.getSettings('org.gnome.shell.extensions.dash-to-panel')
     DESKTOPSETTINGS = new Gio.Settings({
@@ -82,6 +85,10 @@ export default class DashToPanelExtension extends Extension {
     SETTINGS.set_boolean('prefs-opened', false)
 
     await PanelSettings.init(SETTINGS)
+
+    // GNOME Shell before version 50 doesn't wait for enable(), so the extension
+    // can be disabled, and maybe enabled again, while the monitors are read.
+    if (enableId != enableCount) return
 
     // To remove later, try to map settings using monitor indexes to monitor ids
     PanelSettings.adjustMonitorSettings(SETTINGS)
@@ -133,42 +140,49 @@ export default class DashToPanelExtension extends Extension {
     this.enableGlobalStyles()
 
     let completeEnable = () => {
+      ubuntuDockDelayId = 0
       panelManager = new PanelManager.PanelManager()
       panelManager.enable()
-      ubuntuDockDelayId = 0
 
       return GLib.SOURCE_REMOVE
     }
 
-    // disable ubuntu dock if present
-    if (Main.extensionManager._extensionOrder.indexOf(UBUNTU_DOCK_UUID) >= 0) {
+    // Ubuntu Dock is in the extension order while it is enabled. It can already
+    // be listed as disabled while GNOME Shell is still turning it off.
+    if (Main.extensionManager._extensionOrder.includes(UBUNTU_DOCK_UUID)) {
       let disabled = global.settings.get_strv('disabled-extensions')
 
-      if (disabled.indexOf(UBUNTU_DOCK_UUID) < 0) {
+      if (!disabled.includes(UBUNTU_DOCK_UUID)) {
         disabled.push(UBUNTU_DOCK_UUID)
         global.settings.set_strv('disabled-extensions', disabled)
-
-        // wait a bit so ubuntu dock can disable itself and restore the showappsbutton
-        ubuntuDockDelayId = GLib.timeout_add(
-          GLib.PRIORITY_DEFAULT,
-          200,
-          completeEnable,
-        )
       }
+
+      // wait a bit so ubuntu dock can disable itself and restore the showappsbutton
+      ubuntuDockDelayId = GLib.timeout_add(
+        GLib.PRIORITY_DEFAULT,
+        200,
+        completeEnable,
+      )
     } else completeEnable()
   }
 
   disable() {
-    if (ubuntuDockDelayId) GLib.Source.remove(ubuntuDockDelayId)
+    enableCount++
+
+    if (ubuntuDockDelayId) {
+      GLib.Source.remove(ubuntuDockDelayId)
+      ubuntuDockDelayId = 0
+    }
 
     PanelSettings.disable(SETTINGS)
-    panelManager.disable()
+    panelManager?.disable()
     PanelSettings.clearCache()
 
     DTP_EXTENSION = null
     SETTINGS = null
     DESKTOPSETTINGS = null
     TERMINALSETTINGS = null
+    NOTIFICATIONSSETTINGS = null
     panelManager = null
 
     delete global.dashToPanel

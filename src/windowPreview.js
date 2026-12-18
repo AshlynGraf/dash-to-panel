@@ -148,6 +148,8 @@ export const PreviewMenu = GObject.registerClass(
             'changed::window-preview-show-title',
           ],
           () => {
+            // Open previews keep the header and sizes they were built with.
+            if (this.opened) this.close(true)
             this._refreshGlobals()
             this._updateClip()
           },
@@ -697,6 +699,8 @@ export const PreviewMenu = GObject.registerClass(
       let focusWindow = () =>
         this._focusMetaWindow(SETTINGS.get_int('peek-mode-opacity'), window)
 
+      // A previous peek may still be waiting to focus its window.
+      this._timeoutsHandler.remove(T3)
       this._restorePeekedWindowStack()
 
       if (this._peekedWindow && windowWorkspace != currentWorkspace) {
@@ -705,13 +709,16 @@ export const PreviewMenu = GObject.registerClass(
           .forEach((mw) => this.animateWindowOpacity(mw, null, 255))
       }
 
-      this._peekedWindow = window
+      if (this._peekedWindow != window) {
+        this._signalsHandler.removeWithLabel(WINDOW_WS_CHANGED)
+        this._signalsHandler.addWithLabel(WINDOW_WS_CHANGED, [
+          window,
+          'workspace-changed',
+          () => this._endPeek(true, true),
+        ])
+      }
 
-      this._signalsHandler.addWithLabel(WINDOW_WS_CHANGED, [
-        this._peekedWindow,
-        'workspace-changed',
-        () => this._endPeek(true, true),
-      ])
+      this._peekedWindow = window
 
       if (currentWorkspace != windowWorkspace) {
         this._switchToWorkspaceImmediate(windowWorkspace.index())
@@ -1064,11 +1071,7 @@ export const Preview = GObject.registerClass(
         this._waitWindowId = 0
       }
 
-      if (this._menuStateChangedId && this._contextMenu) {
-        this._contextMenu.disconnect(this._menuStateChangedId)
-        this._menuStateChangedId = 0
-        this._contextMenu = null
-      }
+      this._releaseContextMenu()
 
       if (this.window) {
         this._removeWindowSignals()
@@ -1146,14 +1149,18 @@ export const Preview = GObject.registerClass(
 
       let menu = Main.wm._windowMenuManager._manager._menus[0]
 
+      this._releaseContextMenu()
       this._contextMenu = menu
-      this._menuStateChangedId = menu.connect('open-state-changed', (menu, opened) => {
-        if (!opened) {
-          delete this._previewMenu.hasGrab
+      this._menuStateChangedId = menu.connect(
+        'open-state-changed',
+        (menu, opened) => {
+          if (opened) return
+
+          this._releaseContextMenu()
 
           if (!this._previewMenu.menu.hover) this._previewMenu.close()
-        }
-      })
+        },
+      )
 
       if (this.window.get_workspace() != currentWorkspace) {
         let menuItem = new PopupMenu.PopupMenuItem(
@@ -1174,6 +1181,16 @@ export const Preview = GObject.registerClass(
           this.window.change_workspace(currentWorkspace),
         )
       }
+    }
+
+    // Ends the hold the window menu of this preview has on the preview menu.
+    _releaseContextMenu() {
+      if (!this._contextMenu) return
+
+      this._contextMenu.disconnect(this._menuStateChangedId)
+      this._contextMenu = null
+      this._menuStateChangedId = 0
+      delete this._previewMenu.hasGrab
     }
 
     _removeWindowSignals() {

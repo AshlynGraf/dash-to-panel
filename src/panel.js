@@ -54,6 +54,7 @@ import * as DateMenu from 'resource:///org/gnome/shell/ui/dateMenu.js'
 import * as Volume from 'resource:///org/gnome/shell/ui/status/volume.js'
 
 import * as Intellihide from './intellihide.js'
+import * as Proximity from './proximity.js'
 import * as Transparency from './transparency.js'
 import {
   SETTINGS,
@@ -75,6 +76,12 @@ const T6 = 'scrollPanelDelayTimeout'
 const T7 = 'waitPanelBoxAllocation'
 
 const MIN_PANEL_SIZE = 22
+
+// GJS keeps every function installed as a vfunc for the life of the shell. This one
+// is outside the class so that it doesn't keep a Panel alive with it.
+function allocateMainPanel(box) {
+  this.set_allocation(box)
+}
 
 export const Panel = GObject.registerClass(
   {},
@@ -253,7 +260,7 @@ export const Panel = GObject.registerClass(
         this._injectionManager.overrideMethod(
           Object.getPrototypeOf(this.panel),
           'vfunc_allocate',
-          () => (box) => this._mainPanelAllocate(box),
+          () => allocateMainPanel,
         )
 
         // remove the extra space before the clock when the message-indicator is displayed
@@ -413,6 +420,7 @@ export const Panel = GObject.registerClass(
     }
 
     disable() {
+      this._showHiddenDesktopWindows(true)
       this.panelStyle.disable()
 
       this._timeoutsHandler.destroy()
@@ -439,10 +447,11 @@ export const Panel = GObject.registerClass(
 
       this.menuManager._changeMenu = this.menuManager._oldChangeMenu
 
-      this._unmappedButtons.forEach((a) => {
+      // _disconnectVisibleId() removes the actor from the list, so loop over a copy.
+      ;[...this._unmappedButtons].forEach((a) => {
         try {
           this._disconnectVisibleId(a)
-        } catch (e) {
+        } catch {
           // actor may have already been destroyed
         }
       })
@@ -672,6 +681,14 @@ export const Panel = GObject.registerClass(
           () => this._setShowDesktopButtonStyle(),
         ],
         [
+          SETTINGS,
+          'changed::show-showdesktop-hover',
+          () => {
+            if (!SETTINGS.get_boolean('show-showdesktop-hover'))
+              this._showHiddenDesktopWindows(true)
+          },
+        ],
+        [
           DESKTOPSETTINGS,
           'changed::clock-format',
           () => {
@@ -702,34 +719,29 @@ export const Panel = GObject.registerClass(
     }
 
     _removePanelMenu(propName) {
-      if (this.statusArea[propName]) {
-        let parent = this.statusArea[propName].container.get_parent()
+      let panelMenu = this.statusArea[propName]
 
-        if (parent) {
-          parent.remove_child(this.statusArea[propName].container)
-        }
+      if (!panelMenu) return
 
-        //calling this.statusArea[propName].destroy(); is buggy for now, gnome-shell never
-        //destroys those panel menus...
-        //since we can't destroy the menu (hence properly disconnect its signals), let's
-        //store it so the next time a panel needs one of its kind, we can reuse it instead
-        //of creating a new one
-        let panelMenu = this.statusArea[propName]
+      panelMenu.container.get_parent()?.remove_child(panelMenu.container)
+      this.menuManager.removeMenu(panelMenu.menu)
+      this.statusArea[propName] = null
 
-        this.menuManager.removeMenu(panelMenu.menu)
-        PERSISTENTSTORAGE[propName].push(panelMenu)
-        this.statusArea[propName] = null
+      if (propName == 'activities') {
+        panelMenu.destroy()
+        return
       }
+
+      // GNOME Shell's date menu and quick settings connect to shell-wide
+      // objects and never disconnect, so a destroyed one would still be called.
+      // Keep them for the next panel that needs one.
+      PERSISTENTSTORAGE[propName].push(panelMenu)
     }
 
     _getPanelMenu(propName, constr) {
       PERSISTENTSTORAGE[propName] = PERSISTENTSTORAGE[propName] || []
 
-      if (!PERSISTENTSTORAGE[propName].length) {
-        PERSISTENTSTORAGE[propName].push(new constr())
-      }
-
-      return PERSISTENTSTORAGE[propName].pop()
+      return PERSISTENTSTORAGE[propName].pop() || new constr()
     }
 
     _adjustForOverview() {
@@ -741,8 +753,9 @@ export const Panel = GObject.registerClass(
       let isShown = !isOverview || isOverviewFocusedMonitor
       let actorData = Utils.getTrackedActorData(this.panelBox)
 
-      // prevent the "chrome" to update the panelbox visibility while in overview
-      actorData.trackFullscreen = !isOverview
+      // prevent the "chrome" to update the panelbox visibility while in overview.
+      // Intellihide handles fullscreen windows itself.
+      actorData.trackFullscreen = !isOverview && !this.intellihide?.enabled
 
       this.panelBox[isShown ? 'show' : 'hide']()
     }
@@ -814,6 +827,9 @@ export const Panel = GObject.registerClass(
         topOffset = position == St.Side.TOP ? gsTopPanelHeight : 0
       }
 
+      // A vertical panel starts below the kept GNOME Shell top bar.
+      let availableHeight = this.monitor.height - gsTopPanelHeight
+
       if (vertical) {
         if (!SETTINGS.get_boolean('group-apps')) {
           // add window title width and side padding of _dtpIconContainer when vertical
@@ -827,7 +843,7 @@ export const Panel = GObject.registerClass(
         this.varCoord = { c1: 'y1', c2: 'y2' }
 
         w = innerSize
-        h = this.monitor.height * length - topBottomMargins - gsTopPanelHeight
+        h = availableHeight * length - topBottomMargins
         dockMode = !!dynamic || topBottomMargins > 0 || h < this.monitor.height
         fixedPadding = sidePadding * scaleFactor
         varPadding = topBottomPadding * scaleFactor
@@ -865,11 +881,11 @@ export const Panel = GObject.registerClass(
         if (!vertical && anchor == Pos.MIDDLE)
           x += (this.monitor.width - w - sideMargins) * 0.5
         else if (vertical && anchor == Pos.MIDDLE)
-          y += (this.monitor.height - h - topBottomMargins) * 0.5
+          y += (availableHeight - h - topBottomMargins) * 0.5
         else if (!vertical && anchor == Pos.END)
           x += this.monitor.width - w - sideMargins
         else if (vertical && anchor == Pos.END)
-          y += this.monitor.height - h - topBottomMargins
+          y += availableHeight - h - topBottomMargins
       }
 
       innerSize -= fixedPadding * 2
@@ -892,6 +908,26 @@ export const Panel = GObject.registerClass(
         dynamic,
         dockMode,
       }
+    }
+
+    /**
+     * Returns the panel's area in stage coordinates, for window overlap checks.
+     * Across the screen edge it includes the panel box margins. Along the edge
+     * it is only the panel, which is shorter than its panel box when its length
+     * is dynamic.
+     */
+    getOverlapBox() {
+      let box = Proximity.getStageBox(this)
+      let themeNode = this.panelBox.get_theme_node()
+      let [startSide, endSide, coord, size] = this.geom.vertical
+        ? [St.Side.LEFT, St.Side.RIGHT, 'x', 'width']
+        : [St.Side.TOP, St.Side.BOTTOM, 'y', 'height']
+      let startPadding = themeNode.get_padding(startSide)
+
+      box[coord] -= startPadding
+      box[size] += startPadding + themeNode.get_padding(endSide)
+
+      return box
     }
 
     _setAllocationMap() {
@@ -917,10 +953,6 @@ export const Panel = GObject.registerClass(
       )
       setMap(Pos.RIGHT_BOX, this._rightBox)
       setMap(Pos.DESKTOP_BTN, this._showDesktopButton)
-    }
-
-    _mainPanelAllocate(box) {
-      this.panel.set_allocation(box)
     }
 
     vfunc_allocate(box) {
@@ -1485,11 +1517,7 @@ export const Panel = GObject.registerClass(
               this._timeoutsHandler.add([
                 T4,
                 SETTINGS.get_int('show-showdesktop-delay'),
-                () => {
-                  this._hiddenDesktopWorkspace =
-                    Utils.DisplayWrapper.getWorkspaceManager().get_active_workspace()
-                  this._toggleWorkspaceWindows(true, this._hiddenDesktopWorkspace)
-                },
+                () => this._hideWindowsForDesktop(),
               ])
             }
           }),
@@ -1503,13 +1531,7 @@ export const Panel = GObject.registerClass(
                 : 'showdesktop-button-dark-hovered',
             )
 
-            if (SETTINGS.get_boolean('show-showdesktop-hover')) {
-              if (this._timeoutsHandler.getId(T4)) {
-                this._timeoutsHandler.remove(T4)
-              } else if (this._hiddenDesktopWorkspace) {
-                this._toggleWorkspaceWindows(false, this._hiddenDesktopWorkspace)
-              }
-            }
+            this._showHiddenDesktopWindows()
           }),
         )
 
@@ -1567,20 +1589,61 @@ export const Panel = GObject.registerClass(
       )
     }
 
-    _toggleWorkspaceWindows(hide, workspace) {
+    _hideWindowsForDesktop() {
       let time = SETTINGS.get_int('show-showdesktop-time') * 0.001
 
-      workspace.list_windows().forEach((w) => {
-        if (!w.minimized && !w.customJS_ding) {
-          let tweenOpts = {
-            opacity: hide ? 0 : 255,
-            time: time,
-            transition: 'easeOutQuad',
-          }
+      this._showHiddenDesktopWindows(true)
+      this._hiddenDesktopWindows = Utils.getCurrentWorkspace()
+        .list_windows()
+        .filter(
+          (w) => !w.minimized && !w.customJS_ding && w.get_compositor_private(),
+        )
 
-          Utils.animateWindowOpacity(w.get_compositor_private(), tweenOpts)
+      this._hiddenDesktopWindows.forEach((w) =>
+        Utils.animateWindowOpacity(w.get_compositor_private(), {
+          opacity: 0,
+          time,
+          transition: 'easeOutQuad',
+        }),
+      )
+    }
+
+    // Shows the windows that hovering the show desktop button hid, including
+    // windows that have since moved to another workspace.
+    _showHiddenDesktopWindows(immediate) {
+      this._timeoutsHandler.remove(T4)
+
+      if (!this._hiddenDesktopWindows) return
+
+      let time = SETTINGS.get_int('show-showdesktop-time') * 0.001
+      let workspace = Utils.getCurrentWorkspace()
+
+      this._hiddenDesktopWindows.forEach((w) => {
+        let windowActor = w.get_compositor_private()
+
+        if (!windowActor) return
+
+        // Mutter shows the actor of a window that is minimized or on another
+        // workspace when it becomes visible again, so only reset its opacity.
+        let isShown = !w.minimized && w.located_on_workspace(workspace)
+
+        if (immediate || !isShown) {
+          let content = windowActor.get_first_child() || windowActor
+
+          Utils.stopAnimations(content)
+          content.opacity = 255
+
+          if (isShown) windowActor.visible = true
+        } else {
+          Utils.animateWindowOpacity(windowActor, {
+            opacity: 255,
+            time,
+            transition: 'easeOutQuad',
+          })
         }
       })
+
+      this._hiddenDesktopWindows = null
     }
 
     _onShowDesktopButtonPress() {

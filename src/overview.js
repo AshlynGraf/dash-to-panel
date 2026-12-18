@@ -25,6 +25,7 @@ import * as Utils from './utils.js'
 
 import Clutter from 'gi://Clutter'
 import Gio from 'gi://Gio'
+import Meta from 'gi://Meta'
 import Shell from 'gi://Shell'
 import St from 'gi://St'
 import * as Main from 'resource:///org/gnome/shell/ui/main.js'
@@ -50,6 +51,8 @@ export const Overview = class {
     this._injectionManager = new InjectionManager()
     this._numHotkeys = 10
     this._panelManager = panelManager
+    // GNOME Shell app hotkeys removed while the extension's are on.
+    this._removedGsBindings = []
   }
 
   enable(primaryPanel) {
@@ -76,6 +79,8 @@ export const Overview = class {
   }
 
   disable() {
+    this._endHotkeyPreviewCycle()
+
     this._signalsHandler.destroy()
     this._injectionsHandler.destroy()
     this._timeoutsHandler.destroy()
@@ -87,6 +92,10 @@ export const Overview = class {
     this._disableHotKeys()
     this._disableExtraShortcut()
     this._disableClickToExit()
+
+    // The vfunc override in _adaptAlloc() keeps this object for the life of the shell.
+    this._panel = null
+    this.taskbar = null
   }
 
   toggleDash(visible) {
@@ -177,8 +186,8 @@ export const Overview = class {
       // These lines take care of Nautilus for icons on Desktop
       let activeWorkspace =
         Utils.DisplayWrapper.getWorkspaceManager().get_active_workspace()
-      let windows = this.get_windows().filter(
-        (w) => w.get_workspace().index() == activeWorkspace.index(),
+      let windows = this.get_windows().filter((w) =>
+        w.located_on_workspace(activeWorkspace),
       )
 
       if (
@@ -212,7 +221,7 @@ export const Overview = class {
     let seenApps = {}
     let apps = []
 
-    this.taskbar._getAppIcons().forEach((appIcon) => {
+    this.taskbar.getTaskbarAppIcons().forEach((appIcon) => {
       if (!seenApps[appIcon.app] || this.taskbar.allowSplitApps) {
         apps.push(appIcon)
       }
@@ -249,16 +258,23 @@ export const Overview = class {
         if (!this._hotkeyPreviewCycleInfo) {
           this._hotkeyPreviewCycleInfo = {
             appIcon: appIcon,
+            // The icon drops its preview menu when it's destroyed.
+            previewMenu: appIcon._previewMenu,
             currentWindow: appIcon.window,
             keyFocusOutId: appIcon.connect('key-focus-out', () =>
               appIcon.grab_key_focus(),
+            ),
+            destroyId: appIcon.connect('destroy', () =>
+              this._endHotkeyPreviewCycle(),
             ),
             capturedEventId: global.stage.connect(
               'captured-event',
               (actor, e) => {
                 if (
                   e.type() == Clutter.EventType.KEY_RELEASE &&
-                  e.get_key_symbol() == (Clutter.KEY_Super_L || Clutter.Super_L)
+                  [Clutter.KEY_Super_L, Clutter.KEY_Super_R].includes(
+                    e.get_key_symbol(),
+                  )
                 ) {
                   this._endHotkeyPreviewCycle(true)
                 }
@@ -285,21 +301,20 @@ export const Overview = class {
   }
 
   _endHotkeyPreviewCycle(focusWindow) {
-    if (this._hotkeyPreviewCycleInfo) {
-      global.stage.disconnect(this._hotkeyPreviewCycleInfo.capturedEventId)
-      this._hotkeyPreviewCycleInfo.appIcon.disconnect(
-        this._hotkeyPreviewCycleInfo.keyFocusOutId,
-      )
+    let cycleInfo = this._hotkeyPreviewCycleInfo
 
-      if (focusWindow) {
-        this._hotkeyPreviewCycleInfo.appIcon._previewMenu.activateFocused()
-      } else this._hotkeyPreviewCycleInfo.appIcon._previewMenu.close()
+    if (!cycleInfo) return
 
-      this._hotkeyPreviewCycleInfo.appIcon.window =
-        this._hotkeyPreviewCycleInfo.currentWindow
-      delete this._hotkeyPreviewCycleInfo.appIcon._hotkeysCycle
-      this._hotkeyPreviewCycleInfo = 0
-    }
+    this._hotkeyPreviewCycleInfo = 0
+
+    global.stage.disconnect(cycleInfo.capturedEventId)
+    cycleInfo.appIcon.disconnect(cycleInfo.keyFocusOutId)
+    cycleInfo.appIcon.disconnect(cycleInfo.destroyId)
+    cycleInfo.appIcon.window = cycleInfo.currentWindow
+    delete cycleInfo.appIcon._hotkeysCycle
+
+    if (focusWindow) cycleInfo.previewMenu.activateFocused()
+    else cycleInfo.previewMenu.close()
   }
 
   _optionalHotKeys() {
@@ -318,7 +333,8 @@ export const Overview = class {
 
   _resetHotkeys() {
     this._disableHotKeys()
-    this._enableHotKeys()
+
+    if (SETTINGS.get_boolean('hot-keys')) this._enableHotKeys()
   }
 
   _enableHotKeys() {
@@ -331,15 +347,16 @@ export const Overview = class {
     let keys = []
     let prefixModifiers = Clutter.ModifierType.SUPER_MASK
 
-    //3.32 introduced app hotkeys, disable them to prevent conflicts
-    if (Main.wm._switchToApplication) {
+    // GNOME Shell's app hotkeys use the number row too, so remove the ones it has.
+    if (bothNumKeys || numRowKeys)
       for (let i = 1; i < 10; ++i) {
-        Utils.removeKeybinding(GS_SWITCH_HOTKEYS_KEY + i)
+        ;[GS_SWITCH_HOTKEYS_KEY + i, GS_OPEN_HOTKEYS_KEY + i].forEach((key) => {
+          if (!Main.wm._allowedKeybindings[key]) return
 
-        if (bothNumKeys || numRowKeys)
-          Utils.removeKeybinding(GS_OPEN_HOTKEYS_KEY + i)
+          Utils.removeKeybinding(key)
+          this._removedGsBindings.push(key)
+        })
       }
-    }
 
     if (SETTINGS.get_string('hotkey-prefix-text') == 'SuperAlt')
       prefixModifiers |= Clutter.ModifierType.MOD1_MASK
@@ -380,7 +397,8 @@ export const Overview = class {
   _disableHotKeys() {
     if (!this._hotKeysEnabled) return
 
-    let shortcutNumKeys = SETTINGS.get_string('shortcut-num-keys')
+    this._endHotkeyPreviewCycle()
+
     let keys = [
       'app-hotkey-',
       'app-shift-hotkey-',
@@ -396,25 +414,24 @@ export const Overview = class {
       }
     }, this)
 
-    if (Main.wm._switchToApplication) {
+    // Restore the GNOME Shell hotkeys that were removed, as GNOME Shell adds them.
+    if (this._removedGsBindings.length) {
       let gsSettings = new Gio.Settings({
         schema_id: WindowManager.SHELL_KEYBINDINGS_SCHEMA,
       })
 
-      for (let i = 1; i < 10; ++i) {
+      this._removedGsBindings.forEach((key) =>
         Utils.addKeybinding(
-          GS_SWITCH_HOTKEYS_KEY + i,
+          key,
           gsSettings,
-          Main.wm._switchToApplication.bind(Main.wm),
-        )
-
-        if (shortcutNumKeys == 'BOTH' || shortcutNumKeys == 'NUM_ROW')
-          Utils.addKeybinding(
-            GS_OPEN_HOTKEYS_KEY + i,
-            gsSettings,
-            Main.wm._openNewApplicationWindow.bind(Main.wm),
-          )
-      }
+          key.startsWith(GS_SWITCH_HOTKEYS_KEY)
+            ? Main.wm._switchToApplication.bind(Main.wm)
+            : Main.wm._openNewApplicationWindow.bind(Main.wm),
+          Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW,
+          Meta.KeyBindingFlags.IGNORE_AUTOREPEAT,
+        ),
+      )
+      this._removedGsBindings = []
     }
 
     this._hotKeysEnabled = false
@@ -439,7 +456,7 @@ export const Overview = class {
             SETTINGS.get_boolean('hot-keys') &&
             SETTINGS.get_string('hotkeys-overlay-combo') === 'ALWAYS'
           )
-            this._toggleHotkeysNumberOverlay(true)
+            this._toggleHotkeysNumberOverlay(true, true)
           else this._toggleHotkeysNumberOverlay(false, true)
         },
       ],
@@ -498,13 +515,15 @@ export const Overview = class {
     // this.taskbar is the primary taskbar
     this.taskbar.toggleHotkeysNumberOverlay(show)
 
-    if (reset || SETTINGS.get_boolean('shortcut-overlay-on-secondary')) {
+    let onSecondary = SETTINGS.get_boolean('shortcut-overlay-on-secondary')
+
+    if (reset || onSecondary) {
       // on secondary panels, show the overlay on icons matching the ones
       // found on the primary panel (see Taksbar.hotkeyAppNumbers)
       this._panelManager.allPanels.forEach((p) => {
         if (p.isPrimary) return
 
-        p.taskbar.toggleHotkeysNumberOverlay(show)
+        p.taskbar.toggleHotkeysNumberOverlay(show && onSecondary)
       })
     }
   }
