@@ -1794,8 +1794,10 @@ export const TaskbarAppIcon = GObject.registerClass(
         `${showNotifications ? 'add' : 'remove'}_style_class_name`
       ]('notification-badge')
 
+      label = `${label}`
+
       if (shouldBeVisible && label !== this._numberOverlayLabel.get_text()) {
-        this._numberOverlayLabel.set_text(label.toString())
+        this._numberOverlayLabel.set_text(label)
         this._updateNumberOverlay()
       }
 

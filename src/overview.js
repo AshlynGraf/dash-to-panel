@@ -446,7 +446,7 @@ export const Overview = class {
             SETTINGS.get_boolean('hot-keys') &&
             SETTINGS.get_string('hotkeys-overlay-combo') === 'ALWAYS'
           )
-            this._toggleHotkeysNumberOverlay(true)
+            this._toggleHotkeysNumberOverlay(true, true)
           else this._toggleHotkeysNumberOverlay(false, true)
         },
       ],
@@ -474,13 +474,13 @@ export const Overview = class {
     }
 
     // Restart the counting if the shortcut is pressed again
-    let hotkey_option = SETTINGS.get_string('hotkeys-overlay-combo')
-    let temporarily = hotkey_option === 'TEMPORARILY'
+    let overlayMode = SETTINGS.get_string('hotkeys-overlay-combo')
+    let temporarily = overlayMode === 'TEMPORARILY'
     let timeout = SETTINGS.get_int(
       overlayFromShortcut ? 'shortcut-timeout' : 'overlay-timeout',
     )
 
-    if (hotkey_option === 'NEVER' || (!timeout && temporarily)) return
+    if (overlayMode === 'NEVER' || (!timeout && temporarily)) return
 
     if (temporarily || overlayFromShortcut)
       this._toggleHotkeysNumberOverlay(true)
@@ -492,9 +492,9 @@ export const Overview = class {
       T2,
       timeout,
       () => {
-        if (hotkey_option != 'ALWAYS') {
+        // The mode can change while the overlay is shown.
+        if (SETTINGS.get_string('hotkeys-overlay-combo') != 'ALWAYS')
           this._toggleHotkeysNumberOverlay(false)
-        }
 
         this._panel.intellihide.release(Intellihide.Hold.TEMPORARY)
       },
@@ -505,13 +505,15 @@ export const Overview = class {
     // this.taskbar is the primary taskbar
     this.taskbar.toggleHotkeysNumberOverlay(show)
 
-    if (reset || SETTINGS.get_boolean('shortcut-overlay-on-secondary')) {
+    let onSecondary = SETTINGS.get_boolean('shortcut-overlay-on-secondary')
+
+    if (reset || onSecondary) {
       // on secondary panels, show the overlay on icons matching the ones
       // found on the primary panel (see Taksbar.hotkeyAppNumbers)
       this._panelManager.allPanels.forEach((p) => {
         if (p.isPrimary) return
 
-        p.taskbar.toggleHotkeysNumberOverlay(show)
+        p.taskbar.toggleHotkeysNumberOverlay(show && onSecondary)
       })
     }
   }
