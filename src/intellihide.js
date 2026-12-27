@@ -60,6 +60,8 @@ export const Intellihide = class {
     this._panelManager = dtpPanel.panelManager
     this._proximityManager = this._panelManager.proximityManager
     this._holdStatus = Hold.NONE
+    // Icons with notifications, kept while disabled so enabling can hold.
+    this._notifyHolders = new Set()
 
     this._signalsHandler = new Utils.GlobalSignalsHandler()
     this._timeoutsHandler = new Utils.TimeoutsHandler()
@@ -124,14 +126,17 @@ export const Intellihide = class {
 
     let lastState = SETTINGS.get_int('intellihide-persisted-state')
 
-    if (lastState > -1) {
-      this._holdStatus = lastState
+    if (lastState > -1) this._holdStatus = lastState
 
+    // Before the first update, so that a held panel doesn't start hiding.
+    this._syncNotifyHold()
+
+    if (lastState > -1) {
       if (lastState == Hold.NONE && Main.layoutManager._startingUp)
         this._signalsHandler.add([
           this._panelBox,
           'notify::mapped',
-          () => this._hidePanel(true),
+          () => (this._holdStatus ? null : this._hidePanel(true)),
         ])
       else this._queueUpdatePanelPosition()
     } else
@@ -162,6 +167,10 @@ export const Intellihide = class {
 
     this._signalsHandler.destroy()
     this._timeoutsHandler.destroy()
+
+    // Temporary and notification holds can't be released while this is disabled.
+    // Enabling restores the notification hold if it's still needed.
+    this._holdStatus &= Hold.PERMANENT
   }
 
   destroy() {
@@ -171,6 +180,8 @@ export const Intellihide = class {
     if (this.enabled) {
       this.disable()
     }
+
+    this._notifyHolders.clear()
   }
 
   toggle() {
@@ -200,10 +211,34 @@ export const Intellihide = class {
 
     if (this._holdStatus & holdStatus) this._holdStatus -= holdStatus
 
-    if (!this._holdStatus) {
-      this._maybePersistHoldStatus()
-      this._queueUpdatePanelPosition()
-    }
+    this._maybePersistHoldStatus()
+
+    if (!this._holdStatus) this._queueUpdatePanelPosition()
+  }
+
+  /**
+   * Keeps the panel revealed while any holder has a notification.
+   *
+   * @param {object} holder - Usually the app icon showing the notification.
+   * @param {boolean} hold - Whether the holder has a notification.
+   */
+  holdForNotification(holder, hold) {
+    if (hold) this._notifyHolders.add(holder)
+    else this._notifyHolders.delete(holder)
+
+    this._syncNotifyHold()
+  }
+
+  _syncNotifyHold() {
+    let hold =
+      this._notifyHolders.size > 0 &&
+      SETTINGS.get_boolean('intellihide-show-on-notification') &&
+      NOTIFICATIONSSETTINGS.get_boolean('show-banners')
+
+    if (!this.enabled || hold == !!(this._holdStatus & Hold.NOTIFY)) return
+
+    if (hold) this.revealAndHold(Hold.NOTIFY)
+    else this.release(Hold.NOTIFY)
   }
 
   reset() {
@@ -229,11 +264,11 @@ export const Intellihide = class {
   }
 
   _maybePersistHoldStatus() {
-    if (SETTINGS.get_int('intellihide-persisted-state') > -1)
-      SETTINGS.set_int(
-        'intellihide-persisted-state',
-        this._holdStatus & Hold.PERMANENT ? Hold.PERMANENT : Hold.NONE,
-      )
+    let persistedStatus = SETTINGS.get_int('intellihide-persisted-state')
+    let permanentStatus = this._holdStatus & Hold.PERMANENT
+
+    if (persistedStatus > -1 && persistedStatus != permanentStatus)
+      SETTINGS.set_int('intellihide-persisted-state', permanentStatus)
   }
 
   _bindGeneralSignals() {
@@ -270,6 +305,16 @@ export const Intellihide = class {
         this._panelBox,
         'notify::visible',
         () => Utils.setDisplayUnredirect(!this._panelBox.visible),
+      ],
+      [
+        SETTINGS,
+        'changed::intellihide-show-on-notification',
+        () => this._syncNotifyHold(),
+      ],
+      [
+        NOTIFICATIONSSETTINGS,
+        'changed::show-banners',
+        () => this._syncNotifyHold(),
       ],
     )
   }
