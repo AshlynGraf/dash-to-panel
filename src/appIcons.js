@@ -41,7 +41,6 @@ import * as Util from 'resource:///org/gnome/shell/misc/util.js'
 import * as BoxPointer from 'resource:///org/gnome/shell/ui/boxpointer.js'
 import { EventEmitter } from 'resource:///org/gnome/shell/misc/signals.js'
 
-import { Hold } from './intellihide.js'
 import * as Utils from './utils.js'
 import * as Taskbar from './taskbar.js'
 import {
@@ -225,10 +224,7 @@ export const TaskbarAppIcon = GObject.registerClass(
         [
           this,
           'notify::mapped',
-          () =>
-            this.mapped && !this.dtpPanel.intellihide.enabled
-              ? this._handleNotifications()
-              : null,
+          () => (this.mapped ? this._handleNotifications() : null),
         ],
         [
           Utils.getStageTheme(),
@@ -471,6 +467,8 @@ export const TaskbarAppIcon = GObject.registerClass(
       this._timeoutsHandler.destroy()
       this._signalsHandler.destroy()
 
+      this.dtpPanel.intellihide?.holdForNotification(this, false)
+
       // The menu is a child of Main.uiGroup, so it isn't destroyed with the icon.
       this._menu?.destroy()
       this._menu = null
@@ -491,6 +489,7 @@ export const TaskbarAppIcon = GObject.registerClass(
 
     onWindowsChanged() {
       this._updateWindows()
+      this._handleNotifications()
       this.updateIcon()
 
       if (this._isGroupApps) this._setIconStyle()
@@ -499,6 +498,7 @@ export const TaskbarAppIcon = GObject.registerClass(
     onWindowEnteredOrLeft(display, number, metaWindow) {
       if (number > 0 && tracker.get_window_app(metaWindow) == this.app) {
         this._updateWindows()
+        this._handleNotifications()
         this._displayProperIndicator()
       }
     }
@@ -974,7 +974,10 @@ export const TaskbarAppIcon = GObject.registerClass(
         T4,
         0,
         () => {
-          if (SETTINGS.get_boolean('isolate-workspaces')) this._updateWindows()
+          if (SETTINGS.get_boolean('isolate-workspaces')) {
+            this._updateWindows()
+            this._handleNotifications()
+          }
 
           this._displayProperIndicator()
         },
@@ -982,11 +985,18 @@ export const TaskbarAppIcon = GObject.registerClass(
     }
 
     _onSwitchWorkspace() {
-      if (this._isGroupApps) {
-        this._timeoutsHandler.add([T5, 0, () => this._displayProperIndicator()])
-      } else {
+      let update = () => {
+        // With isolated workspaces, the windows this icon counts change.
+        if (SETTINGS.get_boolean('isolate-workspaces')) {
+          this._updateWindows()
+          this._handleNotifications()
+        }
+
         this._displayProperIndicator()
       }
+
+      if (this._isGroupApps) this._timeoutsHandler.add([T5, 0, update])
+      else update()
     }
 
     _displayProperIndicator() {
@@ -1668,36 +1678,23 @@ export const TaskbarAppIcon = GObject.registerClass(
 
     _handleNotifications() {
       let monitor = this.dtpPanel.panelManager.notificationsMonitor
-      let state = monitor.getState(this.app)
-      // The bar only shows on icons that have windows.
+      // Notifications only show on icons that have windows.
+      let state = (this._nWindows || this.window) && monitor.getState(this.app)
+      let showCount = state && SETTINGS.get_boolean('progress-show-count')
+      let total = showCount ? state.total : 0
       let showProgress =
-        (this._nWindows || this.window) &&
-        state?.['progress-visible'] &&
+        state &&
+        state['progress-visible'] &&
         SETTINGS.get_boolean('progress-show-bar')
 
-      this._updateProgressBar(showProgress ? state.progress : -1)
+      this.iconAnimator[
+        `${showCount && state.urgent ? 'add' : 'remove'}Animation`
+      ](this.icon._iconBin, 'dance')
+      this.dtpPanel.intellihide?.holdForNotification(this, total > 0)
 
-      if (!this._nWindows && !this.window) return
-
-      let count = 0
-
-      if (!state) return
-
-      if (SETTINGS.get_boolean('progress-show-count')) {
-        this.iconAnimator[`${state.urgent ? 'add' : 'remove'}Animation`](
-          this.icon._iconBin,
-          'dance',
-        )
-
-        if (state.total) {
-          count = state.total > 9 ? '9+' : state.total
-          this.dtpPanel.intellihide.revealAndHold(Hold.NOTIFY)
-        } else this.dtpPanel.intellihide.release(Hold.NOTIFY)
-      }
-
-      this._notificationsCount = count
-
+      this._notificationsCount = total > 9 ? '9+' : total
       this._maybeUpdateNumberOverlay()
+      this._updateProgressBar(showProgress ? state.progress : -1)
     }
 
     /**
