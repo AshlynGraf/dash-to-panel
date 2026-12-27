@@ -154,6 +154,10 @@ export const Intellihide = class {
     this._setTrackPanel(false)
     this._removeRevealMechanism()
 
+    // Stop a running animation, whose completion would queue an update after this,
+    // and forget its destination so that the panel is always fully revealed.
+    Utils.stopAnimations(this._panelBox)
+    this._animationDestination = null
     this._revealPanel(!reset)
 
     this._signalsHandler.destroy()
@@ -308,20 +312,30 @@ export const Intellihide = class {
       ])
     }
 
-    PointerWatcher.getPointerWatcher().then(
-      (w) =>
-        (this._pointerWatch = w.addWatch(CHECK_POINTER_MS, (x, y) =>
+    let request = {}
+
+    this._pointerWatchRequest = request
+
+    PointerWatcher.getPointerWatcher().then((w) => {
+      // The reveal mechanism was removed while the watcher was loading.
+      if (this._pointerWatchRequest !== request) return
+
+      this._pointerWatchRequest = null
+      this._pointerWatch = {
+        watcher: w,
+        watch: w.addWatch(CHECK_POINTER_MS, (x, y) =>
           this._checkMousePointer(x, y),
-        )),
-    )
+        ),
+      }
+    })
   }
 
   _removeRevealMechanism() {
+    this._pointerWatchRequest = null
+
     if (this._pointerWatch) {
-      PointerWatcher.getPointerWatcher().then((w) => {
-        w._removeWatch(this._pointerWatch)
-        this._pointerWatch = 0
-      })
+      this._pointerWatch.watcher._removeWatch(this._pointerWatch.watch)
+      this._pointerWatch = null
     }
 
     if (this._pressureBarrier) {
@@ -556,11 +570,13 @@ export const Intellihide = class {
         },
       ])
 
-    if (immediate) {
+    // The panel is already there when an animation is reversed before it starts.
+    if (immediate || destination === this._panelBox[this._translationProp]) {
       this._panelBox[this._translationProp] = destination
       this._panelBox.visible = !destination
+      onComplete?.()
       update()
-    } else if (destination !== this._panelBox[this._translationProp]) {
+    } else {
       let delay = 0
 
       if (destination != 0 && this._hoveredOut)
@@ -578,7 +594,7 @@ export const Intellihide = class {
         transition: 'easeOutQuad',
         onComplete: () => {
           this._panelBox.visible = !destination
-          onComplete ? onComplete() : null
+          onComplete?.()
           update()
         },
       }
