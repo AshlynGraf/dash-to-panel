@@ -54,6 +54,7 @@ import * as DateMenu from 'resource:///org/gnome/shell/ui/dateMenu.js'
 import * as Volume from 'resource:///org/gnome/shell/ui/status/volume.js'
 
 import * as Intellihide from './intellihide.js'
+import * as Proximity from './proximity.js'
 import * as Transparency from './transparency.js'
 import {
   SETTINGS,
@@ -895,6 +896,26 @@ export const Panel = GObject.registerClass(
         dynamic,
         dockMode,
       }
+    }
+
+    /**
+     * Returns the panel's area in stage coordinates, for window overlap checks.
+     * Across the screen edge it includes the panel box margins. Along the edge
+     * it is only the panel, which is shorter than its panel box when its length
+     * is dynamic.
+     */
+    getOverlapBox() {
+      let box = Proximity.getStageBox(this)
+      let themeNode = this.panelBox.get_theme_node()
+      let [startSide, endSide, coord, size] = this.geom.vertical
+        ? [St.Side.LEFT, St.Side.RIGHT, 'x', 'width']
+        : [St.Side.TOP, St.Side.BOTTOM, 'y', 'height']
+      let startPadding = themeNode.get_padding(startSide)
+
+      box[coord] -= startPadding
+      box[size] += startPadding + themeNode.get_padding(endSide)
+
+      return box
     }
 
     _setAllocationMap() {

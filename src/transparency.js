@@ -120,7 +120,7 @@ export const DynamicTransparency = class {
       this._updateAlphaAndSet()
 
       this._proximityWatchId = this._proximityManager.createWatch(
-        this._dtpPanel.panelBox.get_parent(),
+        this._dtpPanel,
         this._dtpPanel.monitor.index,
         Proximity.Mode[SETTINGS.get_string('trans-dynamic-behavior')],
         isVertical ? threshold : 0,
