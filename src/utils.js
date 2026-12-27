@@ -476,6 +476,8 @@ export const activateSiblingWindow = function (
   direction,
   startWindow,
 ) {
+  if (!windows.length) return
+
   let windowIndex = windows.indexOf(global.display.focus_window)
   let nextWindowIndex =
     windowIndex < 0

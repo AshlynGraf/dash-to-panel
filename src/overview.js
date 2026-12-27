@@ -177,8 +177,8 @@ export const Overview = class {
       // These lines take care of Nautilus for icons on Desktop
       let activeWorkspace =
         Utils.DisplayWrapper.getWorkspaceManager().get_active_workspace()
-      let windows = this.get_windows().filter(
-        (w) => w.get_workspace().index() == activeWorkspace.index(),
+      let windows = this.get_windows().filter((w) =>
+        w.located_on_workspace(activeWorkspace),
       )
 
       if (

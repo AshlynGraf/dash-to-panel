@@ -934,11 +934,17 @@ export const TaskbarAppIcon = GObject.registerClass(
     }
 
     _onSwitchWorkspace() {
-      if (this._isGroupApps) {
-        this._timeoutsHandler.add([T5, 0, () => this._displayProperIndicator()])
-      } else {
+      let update = () => {
+        // With isolated workspaces, the windows this icon counts change.
+        if (SETTINGS.get_boolean('isolate-workspaces')) {
+          this._updateWindows()
+        }
+
         this._displayProperIndicator()
       }
+
+      if (this._isGroupApps) this._timeoutsHandler.add([T5, 0, update])
+      else update()
     }
 
     _displayProperIndicator() {
@@ -1319,6 +1325,15 @@ export const TaskbarAppIcon = GObject.registerClass(
           this.app.activate()
         }
       }
+    }
+
+    // Updates the window count after windows moved between workspaces or monitors,
+    // which doesn't always emit the app's windows-changed signal.
+    syncWindowCount(count) {
+      if (this._nWindows == count) return
+
+      this.onWindowsChanged()
+      this._displayProperIndicator()
     }
 
     _updateWindows() {
@@ -1755,7 +1770,7 @@ export function minimizeWindow(app, param, monitor) {
   for (let i = 0; i < windows.length; i++) {
     let w = windows[i]
     if (
-      w.get_workspace() == current_workspace &&
+      w.located_on_workspace(current_workspace) &&
       w.showing_on_its_workspace()
     ) {
       w.minimize()
@@ -1777,12 +1792,12 @@ export function activateAllWindows(app, monitor) {
   let w = windows[0]
   Main.activateWindow(w)
   let activeWorkspace =
-    Utils.DisplayWrapper.getWorkspaceManager().get_active_workspace_index()
+    Utils.DisplayWrapper.getWorkspaceManager().get_active_workspace()
 
   if (windows.length <= 0) return
 
   for (let i = windows.length - 1; i >= 0; i--) {
-    if (windows[i].get_workspace().index() == activeWorkspace) {
+    if (windows[i].located_on_workspace(activeWorkspace)) {
       Main.activateWindow(windows[i])
     }
   }
@@ -1816,6 +1831,7 @@ export function cycleThroughWindows(app, reversed, shouldMinimize, monitor) {
     !recentlyClickedApp ||
     recentlyClickedApp.get_id() != app.get_id() ||
     recentlyClickedAppWindows.length != app_windows.length ||
+    !recentlyClickedAppWindows.every((w) => app_windows.includes(w)) ||
     recentlyClickedAppMonitorIndex != monitor.index
   ) {
     recentlyClickedApp = app
@@ -1866,11 +1882,9 @@ export function getInterestingWindows(app, monitor, isolateMonitors) {
   // When using workspace or monitor isolation, we filter out windows
   // that are not in the current workspace or on the same monitor as the appicon
   if (SETTINGS.get_boolean('isolate-workspaces'))
-    windows = windows.filter(function (w) {
-      return (
-        w.get_workspace() && w.get_workspace() == Utils.getCurrentWorkspace()
-      )
-    })
+    windows = windows.filter((w) =>
+      w.located_on_workspace(Utils.getCurrentWorkspace()),
+    )
 
   if (
     monitor &&
