@@ -60,6 +60,7 @@ export const PanelManager = class {
   constructor() {
     this.overview = new Overview.Overview(this)
     this._injectionManager = new InjectionManager()
+    this._monitorsRequest = 0
   }
 
   enable(reset) {
@@ -280,12 +281,19 @@ export const PanelManager = class {
         Utils.DisplayWrapper.getMonitorManager(),
         'monitors-changed',
         async () => {
-          if (Main.layoutManager.primaryMonitor) {
-            await PanelSettings.setMonitorsInfo(SETTINGS).catch((e) =>
-              console.log(e),
-            )
-            this._reset()
-          }
+          let request = ++this._monitorsRequest
+
+          if (!Main.layoutManager.primaryMonitor)
+            return PanelSettings.discardMonitorsRequest()
+
+          await PanelSettings.setMonitorsInfo(SETTINGS).catch((e) =>
+            console.log(e),
+          )
+
+          // A newer monitor change or a full disable makes this reply stale. If
+          // reading the monitors failed, GNOME Shell's own list has still changed,
+          // so rebuild the panels anyway.
+          if (request == this._monitorsRequest) this._reset()
         },
       ],
     )
@@ -382,6 +390,8 @@ export const PanelManager = class {
     if (Main.panel._clickGesture) Main.panel._clickGesture.set_enabled(true)
 
     if (reset) return
+
+    this._monitorsRequest++
 
     this._injectionManager.clear()
 
