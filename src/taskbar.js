@@ -1131,6 +1131,14 @@ export const Taskbar = class extends EventEmitter {
           newAppIcon.show(this._shownInitially)
         }
 
+        if (this.isGroupApps) {
+          let { app, windows } = expectedAppInfos[i]
+
+          currentAppIcons
+            .find((item) => item.child._delegate.app == app)
+            .child._delegate.syncWindowCount(windows.length)
+        }
+
         ++currentPosition
       }
     }
