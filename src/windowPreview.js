@@ -1064,11 +1064,7 @@ export const Preview = GObject.registerClass(
         this._waitWindowId = 0
       }
 
-      if (this._menuStateChangedId && this._contextMenu) {
-        this._contextMenu.disconnect(this._menuStateChangedId)
-        this._menuStateChangedId = 0
-        this._contextMenu = null
-      }
+      this._releaseContextMenu()
 
       if (this.window) {
         this._removeWindowSignals()
@@ -1146,14 +1142,18 @@ export const Preview = GObject.registerClass(
 
       let menu = Main.wm._windowMenuManager._manager._menus[0]
 
+      this._releaseContextMenu()
       this._contextMenu = menu
-      this._menuStateChangedId = menu.connect('open-state-changed', (menu, opened) => {
-        if (!opened) {
-          delete this._previewMenu.hasGrab
+      this._menuStateChangedId = menu.connect(
+        'open-state-changed',
+        (menu, opened) => {
+          if (opened) return
+
+          this._releaseContextMenu()
 
           if (!this._previewMenu.menu.hover) this._previewMenu.close()
-        }
-      })
+        },
+      )
 
       if (this.window.get_workspace() != currentWorkspace) {
         let menuItem = new PopupMenu.PopupMenuItem(
@@ -1174,6 +1174,16 @@ export const Preview = GObject.registerClass(
           this.window.change_workspace(currentWorkspace),
         )
       }
+    }
+
+    // Ends the hold the window menu of this preview has on the preview menu.
+    _releaseContextMenu() {
+      if (!this._contextMenu) return
+
+      this._contextMenu.disconnect(this._menuStateChangedId)
+      this._contextMenu = null
+      this._menuStateChangedId = 0
+      delete this._previewMenu.hasGrab
     }
 
     _removeWindowSignals() {

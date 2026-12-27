@@ -164,7 +164,12 @@ export const TimeoutsHandler = class extends BasicHandler {
       return GLib.SOURCE_REMOVE
     })
 
-    return [[name]]
+    // The timeout id lives on this[name], so each name is only stored once.
+    let isStored = Object.values(this._storage).some((handlers) =>
+      handlers.some((h) => h[0] == name),
+    )
+
+    return isStored ? [] : [[name]]
   }
 
   remove(name) {
