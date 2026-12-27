@@ -234,10 +234,7 @@ export const Overview = class {
     if (appIndex < apps.length) {
       let appIcon = apps[appIndex]
       let seenAppCount = seenApps[appIcon.app]
-      let windowCount =
-        appIcon.window || appIcon._hotkeysCycle
-          ? seenAppCount
-          : appIcon._nWindows
+      let windowCount = appIcon.window ? seenAppCount : appIcon._nWindows
 
       if (
         SETTINGS.get_boolean('shortcut-previews') &&
@@ -260,7 +257,6 @@ export const Overview = class {
             appIcon: appIcon,
             // The icon drops its preview menu when it's destroyed.
             previewMenu: appIcon._previewMenu,
-            currentWindow: appIcon.window,
             keyFocusOutId: appIcon.connect('key-focus-out', () =>
               appIcon.grab_key_focus(),
             ),
@@ -284,8 +280,8 @@ export const Overview = class {
             ),
           }
 
-          appIcon._hotkeysCycle = appIcon.window
-          appIcon.window = null
+          // Cycle through all the windows of the app, even from the icon of one window.
+          appIcon._hotkeysCycle = true
           appIcon._previewMenu.open(appIcon, true)
           appIcon.grab_key_focus()
         }
@@ -310,7 +306,6 @@ export const Overview = class {
     global.stage.disconnect(cycleInfo.capturedEventId)
     cycleInfo.appIcon.disconnect(cycleInfo.keyFocusOutId)
     cycleInfo.appIcon.disconnect(cycleInfo.destroyId)
-    cycleInfo.appIcon.window = cycleInfo.currentWindow
     delete cycleInfo.appIcon._hotkeysCycle
 
     if (focusWindow) cycleInfo.previewMenu.activateFocused()
@@ -484,13 +479,13 @@ export const Overview = class {
     }
 
     // Restart the counting if the shortcut is pressed again
-    let hotkey_option = SETTINGS.get_string('hotkeys-overlay-combo')
-    let temporarily = hotkey_option === 'TEMPORARILY'
+    let overlayMode = SETTINGS.get_string('hotkeys-overlay-combo')
+    let temporarily = overlayMode === 'TEMPORARILY'
     let timeout = SETTINGS.get_int(
       overlayFromShortcut ? 'shortcut-timeout' : 'overlay-timeout',
     )
 
-    if (hotkey_option === 'NEVER' || (!timeout && temporarily)) return
+    if (overlayMode === 'NEVER' || (!timeout && temporarily)) return
 
     if (temporarily || overlayFromShortcut)
       this._toggleHotkeysNumberOverlay(true)
@@ -502,9 +497,9 @@ export const Overview = class {
       T2,
       timeout,
       () => {
-        if (hotkey_option != 'ALWAYS') {
+        // The mode can change while the overlay is shown.
+        if (SETTINGS.get_string('hotkeys-overlay-combo') != 'ALWAYS')
           this._toggleHotkeysNumberOverlay(false)
-        }
 
         this._panel.intellihide.release(Intellihide.Hold.TEMPORARY)
       },

@@ -70,6 +70,8 @@ export const PreviewMenu = GObject.registerClass(
       this.currentAppIcon = null
       this._focusedPreview = null
       this._peekedWindow = null
+      this._peekRequestWindow = null
+      this._dimmedWindows = new Set()
       this._displayWorkspaces = false
       this.allowCloseWindow = true
       this.peekInitialWorkspaceIndex = -1
@@ -245,7 +247,7 @@ export const PreviewMenu = GObject.registerClass(
     }
 
     focusNext() {
-      let previews = this._box.get_children()
+      let previews = this._box.get_children().filter((c) => !c.animatingOut)
       let currentIndex = this._focusedPreview
         ? previews.indexOf(this._focusedPreview)
         : -1
@@ -263,16 +265,34 @@ export const PreviewMenu = GObject.registerClass(
     }
 
     activateFocused() {
-      if (this.opened && this._focusedPreview) {
-        this._focusedPreview.activate()
-      }
+      if (!this.opened) return
+
+      // The focused window can be closed from elsewhere.
+      if (this._focusedPreview) this._focusedPreview.activate()
+      else this.close()
+    }
+
+    // Forgets a preview that is being removed.
+    releasePreview(preview) {
+      if (this._focusedPreview == preview) this._focusedPreview = null
+
+      this.cancelPeekRequest(preview.window)
+    }
+
+    cancelPeekRequest(window) {
+      if (!this._peekRequestWindow || this._peekRequestWindow != window) return
+
+      this._timeoutsHandler.remove(T3)
+      this._peekRequestWindow = null
     }
 
     requestPeek(window) {
       this._timeoutsHandler.remove(T3)
+      this._peekRequestWindow = null
 
       if (SETTINGS.get_boolean('peek-mode')) {
         if (this.peekInitialWorkspaceIndex < 0) {
+          this._peekRequestWindow = window
           this._timeoutsHandler.add([
             T3,
             SETTINGS.get_int('enter-peek-mode-timeout'),
@@ -340,11 +360,7 @@ export const PreviewMenu = GObject.registerClass(
     }
 
     _mergeWindows(appIcon, windows) {
-      windows =
-        windows ||
-        (appIcon.window
-          ? [appIcon.window]
-          : appIcon.getAppIconInterestingWindows())
+      windows = windows || appIcon.getPreviewWindows()
       windows.sort(Taskbar.sortWindowsCompareFunction)
 
       let currentPreviews = this._box.get_children()
@@ -691,30 +707,30 @@ export const PreviewMenu = GObject.registerClass(
     }
 
     _peek(window) {
+      this._peekRequestWindow = null
+
+      // A closed window has no actor or workspace anymore.
+      if (!window.get_compositor_private() || !window.get_workspace()) return
+
       let currentWorkspace = Utils.getCurrentWorkspace()
       let isAppSpread = !Main.sessionMode.hasWorkspaces
       let windowWorkspace = isAppSpread
         ? currentWorkspace
         : window.get_workspace()
-      let focusWindow = () =>
-        this._focusMetaWindow(SETTINGS.get_int('peek-mode-opacity'), window)
+      let focusWindow = () => this._focusMetaWindow(window)
 
       // A previous peek may still be waiting to focus its window.
       this._timeoutsHandler.remove(T3)
       this._restorePeekedWindowStack()
 
-      if (this._peekedWindow && windowWorkspace != currentWorkspace) {
-        currentWorkspace
-          .list_windows()
-          .forEach((mw) => this.animateWindowOpacity(mw, null, 255))
-      }
+      if (windowWorkspace != currentWorkspace) this._restoreDimmedWindows()
 
       if (this._peekedWindow != window) {
         this._signalsHandler.removeWithLabel(WINDOW_WS_CHANGED)
         this._signalsHandler.addWithLabel(WINDOW_WS_CHANGED, [
           window,
           'workspace-changed',
-          () => this._endPeek(true, true),
+          () => this._endPeek(true),
         ])
       }
 
@@ -732,18 +748,18 @@ export const PreviewMenu = GObject.registerClass(
       }
     }
 
-    _endPeek(stayHere, ignoreWindow) {
+    _endPeek(stayHere) {
       this._timeoutsHandler.remove(T3)
+      this._peekRequestWindow = null
 
       if (this._peekedWindow) {
-        let window = ignoreWindow ? null : this._peekedWindow
         let immediate =
           !stayHere &&
           this.peekInitialWorkspaceIndex != Utils.getCurrentWorkspace().index()
 
         this._signalsHandler.removeWithLabel(WINDOW_WS_CHANGED)
         this._restorePeekedWindowStack()
-        this._focusMetaWindow(255, window, immediate, true)
+        this._restoreDimmedWindows(immediate)
         this._peekedWindow = null
 
         if (!stayHere) {
@@ -771,50 +787,49 @@ export const PreviewMenu = GObject.registerClass(
       Main.wm._shouldAnimate = shouldAnimate
     }
 
-    _focusMetaWindow(dimOpacity, window, immediate, ignoreFocus) {
+    // Raises a window and dims the other ones around it.
+    _focusMetaWindow(window) {
       let isAppSpread = !Main.sessionMode.hasWorkspaces
       let windows = isAppSpread
         ? Utils.getAllMetaWindows()
-        : (
-            window?.get_workspace() || Utils.getCurrentWorkspace()
-          ).list_windows()
+        : (window.get_workspace() || Utils.getCurrentWorkspace()).list_windows()
+      let dimOpacity = SETTINGS.get_int('peek-mode-opacity')
 
       windows.forEach((mw) => {
         let wa = mw.get_compositor_private()
-        let isFocused = !ignoreFocus && mw == window
+        let isFocused = mw == window
 
-        if (wa) {
-          if (isFocused) {
-            mw[PEEK_INDEX_PROP] = wa.get_parent().get_children().indexOf(wa)
-            wa.get_parent().set_child_above_sibling(wa, null)
-          }
+        if (!wa) return
 
-          if (isFocused && mw.minimized) {
-            wa.show()
-          }
+        if (isFocused) {
+          mw[PEEK_INDEX_PROP] = wa.get_parent().get_children().indexOf(wa)
+          wa.get_parent().set_child_above_sibling(wa, null)
 
-          this.animateWindowOpacity(
-            mw,
-            wa,
-            isFocused ? 255 : dimOpacity,
-            immediate,
-          )
+          if (mw.minimized) wa.show()
         }
+
+        if (mw.minimized) return
+
+        if (isFocused) this._dimmedWindows.delete(mw)
+        else this._dimmedWindows.add(mw)
+
+        Utils.animateWindowOpacity(
+          wa,
+          getTweenOpts({ opacity: isFocused ? 255 : dimOpacity }),
+        )
       })
     }
 
-    animateWindowOpacity(metaWindow, windowActor, opacity, immediate) {
-      windowActor = windowActor || metaWindow.get_compositor_private()
-
-      if (windowActor && !metaWindow.minimized) {
-        let tweenOpts = getTweenOpts({ opacity })
-
-        if (immediate && !metaWindow.is_on_all_workspaces()) {
-          tweenOpts.time = 0
-        }
-
-        Utils.animateWindowOpacity(windowActor, tweenOpts)
-      }
+    // Restores the windows that were dimmed, including those that have since been
+    // minimized or moved to another workspace.
+    _restoreDimmedWindows(immediate) {
+      this._dimmedWindows.forEach((mw) =>
+        Utils.restoreWindowOpacity(
+          mw,
+          immediate && !mw.is_on_all_workspaces() ? null : getTweenOpts(),
+        ),
+      )
+      this._dimmedWindows.clear()
     }
 
     _restorePeekedWindowStack() {
@@ -984,6 +999,8 @@ export const Preview = GObject.registerClass(
 
     assignWindow(window, animateSize) {
       if (this.window != window) {
+        this._previewMenu.cancelPeekRequest(this.window)
+
         let _assignWindowClone = () => {
           if (window.get_compositor_private()) {
             let cloneBin = this._getWindowCloneBin(window)
@@ -1030,6 +1047,9 @@ export const Preview = GObject.registerClass(
         })
 
         this.animatingOut = true
+        // Its window may be closed, so it can't be focused or activated anymore.
+        this.reactive = false
+        this._previewMenu.releasePreview(this)
 
         Utils.stopAnimations(this)
         Utils.animate(this, tweenOpts)
@@ -1072,6 +1092,7 @@ export const Preview = GObject.registerClass(
       }
 
       this._releaseContextMenu()
+      this._previewMenu.releasePreview(this)
 
       if (this.window) {
         this._removeWindowSignals()
@@ -1116,6 +1137,7 @@ export const Preview = GObject.registerClass(
     _cancelAnimateOut() {
       if (this.animatingOut) {
         this.animatingOut = false
+        this.reactive = true
 
         Utils.stopAnimations(this)
         Utils.animate(

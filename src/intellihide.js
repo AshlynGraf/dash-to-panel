@@ -126,9 +126,12 @@ export const Intellihide = class {
 
     let lastState = SETTINGS.get_int('intellihide-persisted-state')
 
-    if (lastState > -1) {
-      this._holdStatus = lastState
+    if (lastState > -1) this._holdStatus = lastState
 
+    // Before the first update, so that a held panel doesn't start hiding.
+    this._syncNotifyHold()
+
+    if (lastState > -1) {
       if (lastState == Hold.NONE && Main.layoutManager._startingUp)
         this._signalsHandler.add([
           this._panelBox,
@@ -143,8 +146,6 @@ export const Intellihide = class {
         SETTINGS.get_int('intellihide-enable-start-delay'),
         () => this._queueUpdatePanelPosition(),
       ])
-
-    this._syncNotifyHold()
   }
 
   disable(reset) {
@@ -166,6 +167,10 @@ export const Intellihide = class {
 
     this._signalsHandler.destroy()
     this._timeoutsHandler.destroy()
+
+    // Temporary and notification holds can't be released while this is disabled.
+    // Enabling restores the notification hold if it's still needed.
+    this._holdStatus &= Hold.PERMANENT
 
     Utils.setDisplayUnredirect(true, this)
   }
@@ -208,10 +213,9 @@ export const Intellihide = class {
 
     if (this._holdStatus & holdStatus) this._holdStatus -= holdStatus
 
-    if (!this._holdStatus) {
-      this._maybePersistHoldStatus()
-      this._queueUpdatePanelPosition()
-    }
+    this._maybePersistHoldStatus()
+
+    if (!this._holdStatus) this._queueUpdatePanelPosition()
   }
 
   /**
@@ -262,11 +266,11 @@ export const Intellihide = class {
   }
 
   _maybePersistHoldStatus() {
-    if (SETTINGS.get_int('intellihide-persisted-state') > -1)
-      SETTINGS.set_int(
-        'intellihide-persisted-state',
-        this._holdStatus & Hold.PERMANENT ? Hold.PERMANENT : Hold.NONE,
-      )
+    let persistedStatus = SETTINGS.get_int('intellihide-persisted-state')
+    let permanentStatus = this._holdStatus & Hold.PERMANENT
+
+    if (persistedStatus > -1 && persistedStatus != permanentStatus)
+      SETTINGS.set_int('intellihide-persisted-state', permanentStatus)
   }
 
   _bindGeneralSignals() {
@@ -619,11 +623,13 @@ export const Intellihide = class {
         },
       ])
 
-    if (immediate) {
+    // The panel is already there when an animation is reversed before it starts.
+    if (immediate || destination === this._panelBox[this._translationProp]) {
       this._panelBox[this._translationProp] = destination
       this._panelBox.visible = !destination
+      onComplete?.()
       update()
-    } else if (destination !== this._panelBox[this._translationProp]) {
+    } else {
       let delay = 0
 
       if (destination != 0 && this._hoveredOut)
@@ -641,7 +647,7 @@ export const Intellihide = class {
         transition: 'easeOutQuad',
         onComplete: () => {
           this._panelBox.visible = !destination
-          onComplete ? onComplete() : null
+          onComplete?.()
           update()
         },
       }

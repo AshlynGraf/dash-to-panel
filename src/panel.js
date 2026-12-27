@@ -1615,33 +1615,16 @@ export const Panel = GObject.registerClass(
 
       if (!this._hiddenDesktopWindows) return
 
-      let time = SETTINGS.get_int('show-showdesktop-time') * 0.001
-      let workspace = Utils.getCurrentWorkspace()
-
-      this._hiddenDesktopWindows.forEach((w) => {
-        let windowActor = w.get_compositor_private()
-
-        if (!windowActor) return
-
-        // Mutter shows the actor of a window that is minimized or on another
-        // workspace when it becomes visible again, so only reset its opacity.
-        let isShown = !w.minimized && w.located_on_workspace(workspace)
-
-        if (immediate || !isShown) {
-          let content = windowActor.get_first_child() || windowActor
-
-          Utils.stopAnimations(content)
-          content.opacity = 255
-
-          if (isShown) windowActor.visible = true
-        } else {
-          Utils.animateWindowOpacity(windowActor, {
-            opacity: 255,
-            time,
+      let tweenOpts = immediate
+        ? null
+        : {
+            time: SETTINGS.get_int('show-showdesktop-time') * 0.001,
             transition: 'easeOutQuad',
-          })
-        }
-      })
+          }
+
+      this._hiddenDesktopWindows.forEach((w) =>
+        Utils.restoreWindowOpacity(w, tweenOpts),
+      )
 
       this._hiddenDesktopWindows = null
     }

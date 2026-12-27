@@ -53,13 +53,19 @@ export async function init(settings) {
     () => (useCache = !settings.get_boolean('prefs-opened')),
   )
 
-  await setMonitorsInfo(settings)
+  // Without the monitors, per monitor settings are looked up by monitor index and
+  // GNOME Shell's primary monitor is used.
+  await setMonitorsInfo(settings).catch((e) => console.log(e))
 }
 
 export function disable(settings) {
   settings.disconnect(prefsOpenedId)
 
-  // A display state reply that arrives after this point is discarded.
+  discardMonitorsRequest()
+}
+
+/** Ignores the reply of a monitors request that is still waiting for one. */
+export function discardMonitorsRequest() {
   monitorsRequest++
 }
 
@@ -228,7 +234,8 @@ export function getPrimaryIndex(dtpPrimaryId) {
 
 /**
  * Reads the monitors from Mutter. Resolves to true when the result is
- * published, or to false when a newer request or disable() made it stale.
+ * published, or to false when a newer request or discardMonitorsRequest() made
+ * it stale.
  */
 export function setMonitorsInfo(settings) {
   let request = ++monitorsRequest

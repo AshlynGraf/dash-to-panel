@@ -970,7 +970,10 @@ export const TaskbarAppIcon = GObject.registerClass(
         T4,
         0,
         () => {
-          if (SETTINGS.get_boolean('isolate-workspaces')) this._updateWindows()
+          if (SETTINGS.get_boolean('isolate-workspaces')) {
+            this._updateWindows()
+            this._handleNotifications()
+          }
 
           this._displayProperIndicator()
         },
@@ -1383,12 +1386,27 @@ export const TaskbarAppIcon = GObject.registerClass(
       }
     }
 
+    // Updates the window count after windows moved between workspaces or monitors,
+    // which doesn't always emit the app's windows-changed signal.
+    syncWindowCount(count) {
+      if (this._nWindows == count) return
+
+      this.onWindowsChanged()
+      this._displayProperIndicator()
+    }
+
+    // The windows this icon shows in the preview menu. While its hotkey cycles
+    // through them, the icon of a single window shows all the windows of its app.
+    getPreviewWindows() {
+      return this.window && !this._hotkeysCycle
+        ? [this.window]
+        : this.getAppIconInterestingWindows()
+    }
+
     _updateWindows() {
-      let windows = [this.window]
+      let windows = this.getPreviewWindows()
 
       if (!this.window) {
-        windows = this.getAppIconInterestingWindows()
-
         this._nWindows = windows.length
 
         for (let i = 1; i <= MAX_INDICATORS; i++) {

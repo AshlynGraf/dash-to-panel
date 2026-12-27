@@ -304,7 +304,8 @@ export const PanelManager = class {
         async () => {
           let request = ++this._monitorsRequest
 
-          if (!Main.layoutManager.primaryMonitor) return
+          if (!Main.layoutManager.primaryMonitor)
+            return PanelSettings.discardMonitorsRequest()
 
           await PanelSettings.setMonitorsInfo(SETTINGS).catch((e) =>
             console.log(e),
