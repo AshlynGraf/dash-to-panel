@@ -1220,7 +1220,9 @@ export const Taskbar = class extends EventEmitter {
 
     if (
       SETTINGS.get_boolean('hot-keys') &&
-      SETTINGS.get_string('hotkeys-overlay-combo') === 'ALWAYS'
+      SETTINGS.get_string('hotkeys-overlay-combo') === 'ALWAYS' &&
+      (this.dtpPanel.isPrimary ||
+        SETTINGS.get_boolean('shortcut-overlay-on-secondary'))
     )
       this.toggleHotkeysNumberOverlay(true)
   }
