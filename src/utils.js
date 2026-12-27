@@ -223,24 +223,32 @@ export const DisplayWrapper = {
   },
 }
 
-let unredirectEnabled = true
-export const setDisplayUnredirect = (enable) => {
+// Unredirect stays disabled while any holder needs it disabled. The compositor
+// counts its disable calls, so it is called once on the first hold and once on
+// the last release.
+let unredirectHolders = new Set()
+export const setDisplayUnredirect = (enable, holder) => {
   let gsVersion = Config.PACKAGE_VERSION
 
   if (gsVersion < '50' && !Meta.is_wayland_compositor()) return
 
-  let v48 = gsVersion >= '48'
+  let wasEnabled = !unredirectHolders.size
 
-  if (enable && !unredirectEnabled)
-    v48
+  if (enable) unredirectHolders.delete(holder)
+  else unredirectHolders.add(holder)
+
+  let isEnabled = !unredirectHolders.size
+
+  if (wasEnabled == isEnabled) return
+
+  if (gsVersion >= '48')
+    isEnabled
       ? global.compositor.enable_unredirect()
-      : Meta.enable_unredirect_for_display(global.display)
-  else if (!enable && unredirectEnabled)
-    v48
-      ? global.compositor.disable_unredirect()
+      : global.compositor.disable_unredirect()
+  else
+    isEnabled
+      ? Meta.enable_unredirect_for_display(global.display)
       : Meta.disable_unredirect_for_display(global.display)
-
-  unredirectEnabled = enable
 }
 
 export const getSystemMenuInfo = function () {
