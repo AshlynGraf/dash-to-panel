@@ -150,6 +150,7 @@ const Preferences = class {
   constructor(window, settings, path) {
     // this._settings = ExtensionUtils.getSettings('org.gnome.shell.extensions.dash-to-panel');
     this._rtl = Gtk.Widget.get_default_direction() == Gtk.TextDirection.RTL
+    this._dialogHandlerIds = {}
     this._builder = new Gtk.Builder()
     this._builder.set_scope(new BuilderScope(this))
     this._settings = settings
@@ -572,6 +573,21 @@ const Preferences = class {
     })
   }
 
+  /**
+   * Connects a signal of a widget that is in a dialog. The widgets are kept when
+   * their dialog is closed, so this replaces the handler of the previous time the
+   * dialog was opened.
+   */
+  _connectDialogWidget(objectName, signal, handler) {
+    let key = `${objectName}::${signal}`
+    let widget = this._builder.get_object(objectName)
+
+    if (this._dialogHandlerIds[key])
+      widget.disconnect(this._dialogHandlerIds[key])
+
+    this._dialogHandlerIds[key] = widget.connect(signal, handler)
+  }
+
   _createPreferencesDialog(title, content, reset_function = null) {
     let dialog
 
@@ -654,27 +670,31 @@ const Preferences = class {
       this._settings.set_string('show-apps-icon-file', newIconPath || '')
     }
 
-    fileChooserButton.connect('clicked', () => {
-      let fileFilter = new Gtk.FileFilter()
-      let filters = new Gio.ListStore({ itemType: Gtk.FileFilter })
-      let iconFile = this._settings.get_string('show-apps-icon-file')
+    this._connectDialogWidget(
+      'show_applications_icon_file_filebutton',
+      'clicked',
+      () => {
+        let fileFilter = new Gtk.FileFilter()
+        let filters = new Gio.ListStore({ itemType: Gtk.FileFilter })
+        let iconFile = this._settings.get_string('show-apps-icon-file')
 
-      if (!iconFile)
-        iconFile = GLib.get_user_special_dir(
-          GLib.UserDirectory.DIRECTORY_PICTURES,
+        if (!iconFile)
+          iconFile = GLib.get_user_special_dir(
+            GLib.UserDirectory.DIRECTORY_PICTURES,
+          )
+
+        fileFilter.add_pixbuf_formats()
+        filters.append(fileFilter)
+
+        this._showFileDialog(
+          _('Open icon'),
+          'open',
+          Gio.File.new_for_path(iconFile),
+          filters,
+          handleIconChange,
         )
-
-      fileFilter.add_pixbuf_formats()
-      filters.append(fileFilter)
-
-      this._showFileDialog(
-        _('Open icon'),
-        'open',
-        Gio.File.new_for_path(iconFile),
-        filters,
-        handleIconChange,
-      )
-    })
+      },
+    )
 
     handleIconChange(this._settings.get_string('show-apps-icon-file'))
 
@@ -729,29 +749,35 @@ const Preferences = class {
     this._builder
       .get_object('show_showdesktop_width_spinbutton')
       .set_value(this._settings.get_int('showdesktop-button-width'))
-    this._builder
-      .get_object('show_showdesktop_width_spinbutton')
-      .connect('value-changed', (widget) => {
+    this._connectDialogWidget(
+      'show_showdesktop_width_spinbutton',
+      'value-changed',
+      (widget) => {
         this._settings.set_int('showdesktop-button-width', widget.get_value())
-      })
+      },
+    )
 
     this._builder
       .get_object('show_showdesktop_delay_spinbutton')
       .set_value(this._settings.get_int('show-showdesktop-delay'))
-    this._builder
-      .get_object('show_showdesktop_delay_spinbutton')
-      .connect('value-changed', (widget) => {
+    this._connectDialogWidget(
+      'show_showdesktop_delay_spinbutton',
+      'value-changed',
+      (widget) => {
         this._settings.set_int('show-showdesktop-delay', widget.get_value())
-      })
+      },
+    )
 
     this._builder
       .get_object('show_showdesktop_time_spinbutton')
       .set_value(this._settings.get_int('show-showdesktop-time'))
-    this._builder
-      .get_object('show_showdesktop_time_spinbutton')
-      .connect('value-changed', (widget) => {
+    this._connectDialogWidget(
+      'show_showdesktop_time_spinbutton',
+      'value-changed',
+      (widget) => {
         this._settings.set_int('show-showdesktop-time', widget.get_value())
-      })
+      },
+    )
 
     dialog.show()
     dialog.set_default_size(1, 1)
@@ -999,20 +1025,24 @@ const Preferences = class {
         )
 
         // when either becomes active, turn the other off
-        this._builder
-          .get_object('dot_color_dominant_switch')
-          .connect('state-set', (widget) => {
+        this._connectDialogWidget(
+          'dot_color_dominant_switch',
+          'state-set',
+          (widget) => {
             if (widget.get_active())
               this._settings.set_boolean('dot-color-override', false)
-          })
-        this._builder
-          .get_object('dot_color_override_switch')
-          .connect('state-set', (widget) => {
+          },
+        )
+        this._connectDialogWidget(
+          'dot_color_override_switch',
+          'state-set',
+          (widget) => {
             if (widget.get_active())
               this._settings.set_boolean('dot-color-dominant', false)
             else
               this._settings.set_boolean('dot-color-unfocused-different', false)
-          })
+          },
+        )
 
         this._settings.bind(
           'dot-color-unfocused-different',
@@ -1101,23 +1131,27 @@ const Preferences = class {
         this._builder
           .get_object('focus_highlight_opacity_spinbutton')
           .set_value(this._settings.get_int('focus-highlight-opacity'))
-        this._builder
-          .get_object('focus_highlight_opacity_spinbutton')
-          .connect('value-changed', (widget) => {
+        this._connectDialogWidget(
+          'focus_highlight_opacity_spinbutton',
+          'value-changed',
+          (widget) => {
             this._settings.set_int(
               'focus-highlight-opacity',
               widget.get_value(),
             )
-          })
+          },
+        )
 
         this._builder
           .get_object('dot_size_spinbutton')
           .set_value(this._settings.get_int('dot-size'))
-        this._builder
-          .get_object('dot_size_spinbutton')
-          .connect('value-changed', (widget) => {
+        this._connectDialogWidget(
+          'dot_size_spinbutton',
+          'value-changed',
+          (widget) => {
             this._settings.set_int('dot-size', widget.get_value())
-          })
+          },
+        )
 
         dialog.show()
         dialog.set_default_size(1, 1)
@@ -2303,14 +2337,16 @@ const Preferences = class {
         this._builder
           .get_object('preview_timeout_spinbutton')
           .set_value(this._settings.get_int('show-window-previews-timeout'))
-        this._builder
-          .get_object('preview_timeout_spinbutton')
-          .connect('value-changed', (widget) => {
+        this._connectDialogWidget(
+          'preview_timeout_spinbutton',
+          'value-changed',
+          (widget) => {
             this._settings.set_int(
               'show-window-previews-timeout',
               widget.get_value(),
             )
-          })
+          },
+        )
 
         this._settings.bind(
           'preview-middle-click-close',
@@ -2361,11 +2397,13 @@ const Preferences = class {
         this._builder
           .get_object('preview_custom_opacity_spinbutton')
           .set_value(this._settings.get_int('preview-custom-opacity'))
-        this._builder
-          .get_object('preview_custom_opacity_spinbutton')
-          .connect('value-changed', (widget) => {
+        this._connectDialogWidget(
+          'preview_custom_opacity_spinbutton',
+          'value-changed',
+          (widget) => {
             this._settings.set_int('preview-custom-opacity', widget.get_value())
-          })
+          },
+        )
 
         this._settings.bind(
           'peek-mode',
@@ -2420,23 +2458,27 @@ const Preferences = class {
         this._builder
           .get_object('enter_peek_mode_timeout_spinbutton')
           .set_value(this._settings.get_int('enter-peek-mode-timeout'))
-        this._builder
-          .get_object('enter_peek_mode_timeout_spinbutton')
-          .connect('value-changed', (widget) => {
+        this._connectDialogWidget(
+          'enter_peek_mode_timeout_spinbutton',
+          'value-changed',
+          (widget) => {
             this._settings.set_int(
               'enter-peek-mode-timeout',
               widget.get_value(),
             )
-          })
+          },
+        )
 
         this._builder
           .get_object('leave_timeout_spinbutton')
           .set_value(this._settings.get_int('leave-timeout'))
-        this._builder
-          .get_object('leave_timeout_spinbutton')
-          .connect('value-changed', (widget) => {
+        this._connectDialogWidget(
+          'leave_timeout_spinbutton',
+          'value-changed',
+          (widget) => {
             this._settings.set_int('leave-timeout', widget.get_value())
-          })
+          },
+        )
 
         this._settings.bind(
           'window-preview-hide-immediate-click',
@@ -2448,107 +2490,125 @@ const Preferences = class {
         this._builder
           .get_object('animation_time_spinbutton')
           .set_value(this._settings.get_int('window-preview-animation-time'))
-        this._builder
-          .get_object('animation_time_spinbutton')
-          .connect('value-changed', (widget) => {
+        this._connectDialogWidget(
+          'animation_time_spinbutton',
+          'value-changed',
+          (widget) => {
             this._settings.set_int(
               'window-preview-animation-time',
               widget.get_value(),
             )
-          })
+          },
+        )
 
         this._builder
           .get_object('peek_mode_opacity_spinbutton')
           .set_value(this._settings.get_int('peek-mode-opacity'))
-        this._builder
-          .get_object('peek_mode_opacity_spinbutton')
-          .connect('value-changed', (widget) => {
+        this._connectDialogWidget(
+          'peek_mode_opacity_spinbutton',
+          'value-changed',
+          (widget) => {
             this._settings.set_int('peek-mode-opacity', widget.get_value())
-          })
+          },
+        )
 
         this._builder
           .get_object('preview_size_spinbutton')
           .set_value(this._settings.get_int('window-preview-size'))
-        this._builder
-          .get_object('preview_size_spinbutton')
-          .connect('value-changed', (widget) => {
+        this._connectDialogWidget(
+          'preview_size_spinbutton',
+          'value-changed',
+          (widget) => {
             this._settings.set_int('window-preview-size', widget.get_value())
-          })
+          },
+        )
 
         this._builder
           .get_object('preview_aspect_ratio_x_combo')
           .set_active_id(
             this._settings.get_int('window-preview-aspect-ratio-x').toString(),
           )
-        this._builder
-          .get_object('preview_aspect_ratio_x_combo')
-          .connect('changed', (widget) => {
+        this._connectDialogWidget(
+          'preview_aspect_ratio_x_combo',
+          'changed',
+          (widget) => {
             this._settings.set_int(
               'window-preview-aspect-ratio-x',
               parseInt(widget.get_active_id(), 10),
             )
-          })
+          },
+        )
 
         this._builder
           .get_object('preview_aspect_ratio_y_combo')
           .set_active_id(
             this._settings.get_int('window-preview-aspect-ratio-y').toString(),
           )
-        this._builder
-          .get_object('preview_aspect_ratio_y_combo')
-          .connect('changed', (widget) => {
+        this._connectDialogWidget(
+          'preview_aspect_ratio_y_combo',
+          'changed',
+          (widget) => {
             this._settings.set_int(
               'window-preview-aspect-ratio-y',
               parseInt(widget.get_active_id(), 10),
             )
-          })
+          },
+        )
 
         this._builder
           .get_object('preview_padding_spinbutton')
           .set_value(this._settings.get_int('window-preview-padding'))
-        this._builder
-          .get_object('preview_padding_spinbutton')
-          .connect('value-changed', (widget) => {
+        this._connectDialogWidget(
+          'preview_padding_spinbutton',
+          'value-changed',
+          (widget) => {
             this._settings.set_int('window-preview-padding', widget.get_value())
-          })
+          },
+        )
 
         this._builder
           .get_object('preview_title_size_spinbutton')
           .set_value(this._settings.get_int('window-preview-title-font-size'))
-        this._builder
-          .get_object('preview_title_size_spinbutton')
-          .connect('value-changed', (widget) => {
+        this._connectDialogWidget(
+          'preview_title_size_spinbutton',
+          'value-changed',
+          (widget) => {
             this._settings.set_int(
               'window-preview-title-font-size',
               widget.get_value(),
             )
-          })
+          },
+        )
 
         this._builder
           .get_object('preview_custom_icon_size_spinbutton')
           .set_value(this._settings.get_int('window-preview-custom-icon-size'))
-        this._builder
-          .get_object('preview_custom_icon_size_spinbutton')
-          .connect('value-changed', (widget) => {
+        this._connectDialogWidget(
+          'preview_custom_icon_size_spinbutton',
+          'value-changed',
+          (widget) => {
             this._settings.set_int(
               'window-preview-custom-icon-size',
               widget.get_value(),
             )
-          })
+          },
+        )
 
         this._builder
           .get_object('grid_preview_title_weight_combo')
           .set_active_id(
             this._settings.get_string('window-preview-title-font-weight'),
           )
-        this._builder
-          .get_object('grid_preview_title_weight_combo')
-          .connect('changed', (widget) => {
+        this._connectDialogWidget(
+          'grid_preview_title_weight_combo',
+          'changed',
+          (widget) => {
             this._settings.set_string(
               'window-preview-title-font-weight',
               widget.get_active_id(),
             )
-          })
+          },
+        )
         ;(function () {
           let rgba = new Gdk.RGBA()
           rgba.parse(
@@ -2799,28 +2859,32 @@ const Preferences = class {
         this._builder
           .get_object('group_apps_label_font_size_spinbutton')
           .set_value(this._settings.get_int('group-apps-label-font-size'))
-        this._builder
-          .get_object('group_apps_label_font_size_spinbutton')
-          .connect('value-changed', (widget) => {
+        this._connectDialogWidget(
+          'group_apps_label_font_size_spinbutton',
+          'value-changed',
+          (widget) => {
             this._settings.set_int(
               'group-apps-label-font-size',
               widget.get_value(),
             )
-          })
+          },
+        )
 
         this._builder
           .get_object('group_apps_label_font_weight_combo')
           .set_active_id(
             this._settings.get_string('group-apps-label-font-weight'),
           )
-        this._builder
-          .get_object('group_apps_label_font_weight_combo')
-          .connect('changed', (widget) => {
+        this._connectDialogWidget(
+          'group_apps_label_font_weight_combo',
+          'changed',
+          (widget) => {
             this._settings.set_string(
               'group-apps-label-font-weight',
               widget.get_active_id(),
             )
-          })
+          },
+        )
         ;(function () {
           let rgba = new Gdk.RGBA()
           rgba.parse(this._settings.get_string('group-apps-label-font-color'))
@@ -2841,14 +2905,16 @@ const Preferences = class {
         this._builder
           .get_object('group_apps_label_max_width_spinbutton')
           .set_value(this._settings.get_int('group-apps-label-max-width'))
-        this._builder
-          .get_object('group_apps_label_max_width_spinbutton')
-          .connect('value-changed', (widget) => {
+        this._connectDialogWidget(
+          'group_apps_label_max_width_spinbutton',
+          'value-changed',
+          (widget) => {
             this._settings.set_int(
               'group-apps-label-max-width',
               widget.get_value(),
             )
-          })
+          },
+        )
 
         dialog.show()
         dialog.set_default_size(600, 1)
@@ -3110,11 +3176,13 @@ const Preferences = class {
         this._builder
           .get_object('scroll_panel_options_delay_spinbutton')
           .set_value(this._settings.get_int('scroll-panel-delay'))
-        this._builder
-          .get_object('scroll_panel_options_delay_spinbutton')
-          .connect('value-changed', (widget) => {
+        this._connectDialogWidget(
+          'scroll_panel_options_delay_spinbutton',
+          'value-changed',
+          (widget) => {
             this._settings.set_int('scroll-panel-delay', widget.get_value())
-          })
+          },
+        )
 
         this._settings.bind(
           'scroll-panel-show-ws-popup',
@@ -3151,11 +3219,13 @@ const Preferences = class {
         this._builder
           .get_object('scroll_icon_options_delay_spinbutton')
           .set_value(this._settings.get_int('scroll-icon-delay'))
-        this._builder
-          .get_object('scroll_icon_options_delay_spinbutton')
-          .connect('value-changed', (widget) => {
+        this._connectDialogWidget(
+          'scroll_icon_options_delay_spinbutton',
+          'value-changed',
+          (widget) => {
             this._settings.set_int('scroll-icon-delay', widget.get_value())
-          })
+          },
+        )
 
         dialog.show()
         dialog.set_default_size(640, 1)
