@@ -369,12 +369,12 @@ export const setClip = function (actor, x, y, width, height, offsetX, offsetY) {
   actor.set_size(width, height)
 }
 
-export const addKeybinding = function (key, settings, handler, modes) {
+export const addKeybinding = function (key, settings, handler, modes, flags) {
   if (!Main.wm._allowedKeybindings[key]) {
     Main.wm.addKeybinding(
       key,
       settings,
-      Meta.KeyBindingFlags.NONE,
+      flags ?? Meta.KeyBindingFlags.NONE,
       modes || Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW,
       handler,
     )

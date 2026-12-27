@@ -25,6 +25,7 @@ import * as Utils from './utils.js'
 
 import Clutter from 'gi://Clutter'
 import Gio from 'gi://Gio'
+import Meta from 'gi://Meta'
 import Shell from 'gi://Shell'
 import St from 'gi://St'
 import * as Main from 'resource:///org/gnome/shell/ui/main.js'
@@ -50,6 +51,8 @@ export const Overview = class {
     this._injectionManager = new InjectionManager()
     this._numHotkeys = 10
     this._panelManager = panelManager
+    // GNOME Shell app hotkeys removed while the extension's are on.
+    this._removedGsBindings = []
   }
 
   enable(primaryPanel) {
@@ -322,7 +325,8 @@ export const Overview = class {
 
   _resetHotkeys() {
     this._disableHotKeys()
-    this._enableHotKeys()
+
+    if (SETTINGS.get_boolean('hot-keys')) this._enableHotKeys()
   }
 
   _enableHotKeys() {
@@ -335,15 +339,16 @@ export const Overview = class {
     let keys = []
     let prefixModifiers = Clutter.ModifierType.SUPER_MASK
 
-    //3.32 introduced app hotkeys, disable them to prevent conflicts
-    if (Main.wm._switchToApplication) {
+    // GNOME Shell's app hotkeys use the number row too, so remove the ones it has.
+    if (bothNumKeys || numRowKeys)
       for (let i = 1; i < 10; ++i) {
-        Utils.removeKeybinding(GS_SWITCH_HOTKEYS_KEY + i)
+        ;[GS_SWITCH_HOTKEYS_KEY + i, GS_OPEN_HOTKEYS_KEY + i].forEach((key) => {
+          if (!Main.wm._allowedKeybindings[key]) return
 
-        if (bothNumKeys || numRowKeys)
-          Utils.removeKeybinding(GS_OPEN_HOTKEYS_KEY + i)
+          Utils.removeKeybinding(key)
+          this._removedGsBindings.push(key)
+        })
       }
-    }
 
     if (SETTINGS.get_string('hotkey-prefix-text') == 'SuperAlt')
       prefixModifiers |= Clutter.ModifierType.MOD1_MASK
@@ -384,7 +389,6 @@ export const Overview = class {
   _disableHotKeys() {
     if (!this._hotKeysEnabled) return
 
-    let shortcutNumKeys = SETTINGS.get_string('shortcut-num-keys')
     let keys = [
       'app-hotkey-',
       'app-shift-hotkey-',
@@ -400,25 +404,24 @@ export const Overview = class {
       }
     }, this)
 
-    if (Main.wm._switchToApplication) {
+    // Restore the GNOME Shell hotkeys that were removed, as GNOME Shell adds them.
+    if (this._removedGsBindings.length) {
       let gsSettings = new Gio.Settings({
         schema_id: WindowManager.SHELL_KEYBINDINGS_SCHEMA,
       })
 
-      for (let i = 1; i < 10; ++i) {
+      this._removedGsBindings.forEach((key) =>
         Utils.addKeybinding(
-          GS_SWITCH_HOTKEYS_KEY + i,
+          key,
           gsSettings,
-          Main.wm._switchToApplication.bind(Main.wm),
-        )
-
-        if (shortcutNumKeys == 'BOTH' || shortcutNumKeys == 'NUM_ROW')
-          Utils.addKeybinding(
-            GS_OPEN_HOTKEYS_KEY + i,
-            gsSettings,
-            Main.wm._openNewApplicationWindow.bind(Main.wm),
-          )
-      }
+          key.startsWith(GS_SWITCH_HOTKEYS_KEY)
+            ? Main.wm._switchToApplication.bind(Main.wm)
+            : Main.wm._openNewApplicationWindow.bind(Main.wm),
+          Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW,
+          Meta.KeyBindingFlags.IGNORE_AUTOREPEAT,
+        ),
+      )
+      this._removedGsBindings = []
     }
 
     this._hotKeysEnabled = false
