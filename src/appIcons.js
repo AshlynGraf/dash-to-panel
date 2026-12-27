@@ -2064,11 +2064,18 @@ export class TaskbarSecondaryMenu extends AppMenu.AppMenu {
     delete this._quitItem
     this._quitItem = this.addAction(_('Quit'), () => this._quitFromTaskbar())
 
-    source._signalsHandler.add([
-      SETTINGS,
-      'changed::secondarymenu-contains-showdetails',
-      () => this._setAppDetailsVisibility(source.app),
-    ])
+    source._signalsHandler.add(
+      [
+        SETTINGS,
+        'changed::secondarymenu-contains-showdetails',
+        () => this._setAppDetailsVisibility(),
+      ],
+      [
+        SETTINGS,
+        'changed::secondarymenu-contains-appmenu',
+        () => this._setAppActionsVisibility(),
+      ],
+    )
   }
 
   updateQuitItems() {
@@ -2110,6 +2117,23 @@ export class TaskbarSecondaryMenu extends AppMenu.AppMenu {
 
     // set "App Details" menu item visibility
     this._setAppDetailsVisibility()
+    this._setAppActionsVisibility()
+  }
+
+  // The actions an app declares in its desktop file make up its app menu.
+  _setAppActionsVisibility() {
+    this._actionSection.actor.visible = SETTINGS.get_boolean(
+      'secondarymenu-contains-appmenu',
+    )
+    this._updateNewWindowItem()
+  }
+
+  _updateNewWindowItem() {
+    super._updateNewWindowItem()
+
+    // GNOME hides this item when the app has its own new window action.
+    if (!this._actionSection.actor.visible)
+      this._newWindowItem.visible = !!this._app?.can_open_new_window()
   }
 
   destroy() {
