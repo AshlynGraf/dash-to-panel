@@ -243,6 +243,7 @@ export const PanelManager = class {
           'changed::primary-monitor',
           'changed::multi-monitors',
           'changed::isolate-monitors',
+          'changed::isolate-monitors-with-single-panel',
           'changed::panel-positions',
           'changed::panel-lengths',
           'changed::panel-anchors',
