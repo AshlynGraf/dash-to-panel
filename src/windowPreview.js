@@ -340,11 +340,7 @@ export const PreviewMenu = GObject.registerClass(
     }
 
     _mergeWindows(appIcon, windows) {
-      windows =
-        windows ||
-        (appIcon.window
-          ? [appIcon.window]
-          : appIcon.getAppIconInterestingWindows())
+      windows = windows || appIcon.getPreviewWindows()
       windows.sort(Taskbar.sortWindowsCompareFunction)
 
       let currentPreviews = this._box.get_children()

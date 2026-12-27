@@ -79,6 +79,8 @@ export const Overview = class {
   }
 
   disable() {
+    this._endHotkeyPreviewCycle()
+
     this._signalsHandler.destroy()
     this._injectionsHandler.destroy()
     this._timeoutsHandler.destroy()
@@ -232,10 +234,7 @@ export const Overview = class {
     if (appIndex < apps.length) {
       let appIcon = apps[appIndex]
       let seenAppCount = seenApps[appIcon.app]
-      let windowCount =
-        appIcon.window || appIcon._hotkeysCycle
-          ? seenAppCount
-          : appIcon._nWindows
+      let windowCount = appIcon.window ? seenAppCount : appIcon._nWindows
 
       if (
         SETTINGS.get_boolean('shortcut-previews') &&
@@ -256,16 +255,22 @@ export const Overview = class {
         if (!this._hotkeyPreviewCycleInfo) {
           this._hotkeyPreviewCycleInfo = {
             appIcon: appIcon,
-            currentWindow: appIcon.window,
+            // The icon drops its preview menu when it's destroyed.
+            previewMenu: appIcon._previewMenu,
             keyFocusOutId: appIcon.connect('key-focus-out', () =>
               appIcon.grab_key_focus(),
+            ),
+            destroyId: appIcon.connect('destroy', () =>
+              this._endHotkeyPreviewCycle(),
             ),
             capturedEventId: global.stage.connect(
               'captured-event',
               (actor, e) => {
                 if (
                   e.type() == Clutter.EventType.KEY_RELEASE &&
-                  e.get_key_symbol() == (Clutter.KEY_Super_L || Clutter.Super_L)
+                  [Clutter.KEY_Super_L, Clutter.KEY_Super_R].includes(
+                    e.get_key_symbol(),
+                  )
                 ) {
                   this._endHotkeyPreviewCycle(true)
                 }
@@ -275,8 +280,8 @@ export const Overview = class {
             ),
           }
 
-          appIcon._hotkeysCycle = appIcon.window
-          appIcon.window = null
+          // Cycle through all the windows of the app, even from the icon of one window.
+          appIcon._hotkeysCycle = true
           appIcon._previewMenu.open(appIcon, true)
           appIcon.grab_key_focus()
         }
@@ -292,21 +297,19 @@ export const Overview = class {
   }
 
   _endHotkeyPreviewCycle(focusWindow) {
-    if (this._hotkeyPreviewCycleInfo) {
-      global.stage.disconnect(this._hotkeyPreviewCycleInfo.capturedEventId)
-      this._hotkeyPreviewCycleInfo.appIcon.disconnect(
-        this._hotkeyPreviewCycleInfo.keyFocusOutId,
-      )
+    let cycleInfo = this._hotkeyPreviewCycleInfo
 
-      if (focusWindow) {
-        this._hotkeyPreviewCycleInfo.appIcon._previewMenu.activateFocused()
-      } else this._hotkeyPreviewCycleInfo.appIcon._previewMenu.close()
+    if (!cycleInfo) return
 
-      this._hotkeyPreviewCycleInfo.appIcon.window =
-        this._hotkeyPreviewCycleInfo.currentWindow
-      delete this._hotkeyPreviewCycleInfo.appIcon._hotkeysCycle
-      this._hotkeyPreviewCycleInfo = 0
-    }
+    this._hotkeyPreviewCycleInfo = 0
+
+    global.stage.disconnect(cycleInfo.capturedEventId)
+    cycleInfo.appIcon.disconnect(cycleInfo.keyFocusOutId)
+    cycleInfo.appIcon.disconnect(cycleInfo.destroyId)
+    delete cycleInfo.appIcon._hotkeysCycle
+
+    if (focusWindow) cycleInfo.previewMenu.activateFocused()
+    else cycleInfo.previewMenu.close()
   }
 
   _optionalHotKeys() {
@@ -388,6 +391,8 @@ export const Overview = class {
 
   _disableHotKeys() {
     if (!this._hotKeysEnabled) return
+
+    this._endHotkeyPreviewCycle()
 
     let keys = [
       'app-hotkey-',
