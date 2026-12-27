@@ -448,11 +448,6 @@ export const TaskbarAppIcon = GObject.registerClass(
     _onDestroy() {
       super._onDestroy()
 
-      if (this._updateIconIdleId) {
-        GLib.source_remove(this._updateIconIdleId)
-        this._updateIconIdleId = 0
-      }
-
       if (this._iconIconBinActorAddedId) {
         this.icon._iconBin.disconnect(this._iconIconBinActorAddedId)
         this._iconIconBinActorAddedId = 0
@@ -476,11 +471,22 @@ export const TaskbarAppIcon = GObject.registerClass(
       this._timeoutsHandler.destroy()
       this._signalsHandler.destroy()
 
+      // The menu is a child of Main.uiGroup, so it isn't destroyed with the icon.
+      this._menu?.destroy()
+      this._menu = null
+
       this._previewMenu.close(true)
 
       this._previewMenu = null
       this.iconAnimator = null
       this.dtpPanel = null
+
+      // Last, because the steps above can lay out the taskbar, which calls
+      // updateIcon().
+      if (this._updateIconIdleId) {
+        GLib.source_remove(this._updateIconIdleId)
+        this._updateIconIdleId = 0
+      }
     }
 
     onWindowsChanged() {
@@ -503,6 +509,11 @@ export const TaskbarAppIcon = GObject.registerClass(
 
     // Update indicator and target for minimization animation
     updateIcon() {
+      // The icon is still on the stage while it's being destroyed. If the pointer
+      // is over it, the taskbar gets a leave event then, which can lay out the
+      // taskbar and call this.
+      if (!this.dtpPanel) return
+
       // If (for unknown reason) the actor is not on the stage the reported size
       // and position are random values, which might exceeds the integer range
       // resulting in an error when assigned to the a rect. This is a more like
@@ -531,6 +542,8 @@ export const TaskbarAppIcon = GObject.registerClass(
 
     _onAnimateAppiconHoverChanged() {
       if (SETTINGS.get_boolean('animate-appicon-hover')) {
+        if (this._iconIconBinActorAddedId) return
+
         this._container.add_style_class_name('animate-appicon-hover')
 
         // Workaround to prevent scaled icon from being ugly when it is animated on hover.
@@ -674,25 +687,31 @@ export const TaskbarAppIcon = GObject.registerClass(
         ;(this._focusedDots = new St.DrawingArea()),
           (this._unfocusedDots = new St.DrawingArea())
 
-        this._focusedDotsRepaintId = this._focusedDots.connect('repaint', () => {
-          if (!this._dashItemContainer.animatingOut)
-            // don't draw and trigger more animations if the icon is in the middle of
-            // being removed from the panel
-            this._drawRunningIndicator(
-              this._focusedDots,
-              SETTINGS.get_string('dot-style-focused'),
-              true,
-            )
-        })
+        this._focusedDotsRepaintId = this._focusedDots.connect(
+          'repaint',
+          () => {
+            if (!this._dashItemContainer.animatingOut)
+              // don't draw and trigger more animations if the icon is in the middle of
+              // being removed from the panel
+              this._drawRunningIndicator(
+                this._focusedDots,
+                SETTINGS.get_string('dot-style-focused'),
+                true,
+              )
+          },
+        )
 
-        this._unfocusedDotsRepaintId = this._unfocusedDots.connect('repaint', () => {
-          if (!this._dashItemContainer.animatingOut)
-            this._drawRunningIndicator(
-              this._unfocusedDots,
-              SETTINGS.get_string('dot-style-unfocused'),
-              false,
-            )
-        })
+        this._unfocusedDotsRepaintId = this._unfocusedDots.connect(
+          'repaint',
+          () => {
+            if (!this._dashItemContainer.animatingOut)
+              this._drawRunningIndicator(
+                this._unfocusedDots,
+                SETTINGS.get_string('dot-style-unfocused'),
+                false,
+              )
+          },
+        )
 
         this._dotsContainer.add_child(this._unfocusedDots)
 
@@ -2009,6 +2028,18 @@ export class TaskbarSecondaryMenu extends AppMenu.AppMenu {
     this._setAppDetailsVisibility()
   }
 
+  destroy() {
+    super.destroy()
+
+    // GNOME Shell only drops tracked handlers for objects that have a GObject
+    // destroy signal. Menu sections don't, so drop them here or the shell keeps
+    // this menu and its icon alive.
+    ;[this._windowSection, this._actionSection].forEach((section) => {
+      this.disconnectObject(section)
+      section.disconnectObject(this)
+    })
+  }
+
   _setAppDetailsVisibility() {
     // This next line sets the app details menu to visible if Gnome Software is
     // installed. If it isn't, no point of showing the menu anyway because
@@ -2125,11 +2156,26 @@ export const ShowAppsIconWrapper = class extends EventEmitter {
     // No action on clicked (showing of the appsview is controlled elsewhere)
     this._onClicked = () => this._removeMenuTimeout()
 
-    this._actorLeaveEventId = this.actor.connect('leave-event', this._onLeaveEvent.bind(this))
-    this._actorButtonPressEventId = this.actor.connect('button-press-event', this._onButtonPress.bind(this))
-    this._actorTouchEventId = this.actor.connect('touch-event', this._onTouchEvent.bind(this))
-    this._actorClickedId = this.actor.connect('clicked', this._onClicked.bind(this))
-    this._actorPopupMenuId = this.actor.connect('popup-menu', this._onKeyboardPopupMenu.bind(this))
+    this._actorLeaveEventId = this.actor.connect(
+      'leave-event',
+      this._onLeaveEvent.bind(this),
+    )
+    this._actorButtonPressEventId = this.actor.connect(
+      'button-press-event',
+      this._onButtonPress.bind(this),
+    )
+    this._actorTouchEventId = this.actor.connect(
+      'touch-event',
+      this._onTouchEvent.bind(this),
+    )
+    this._actorClickedId = this.actor.connect(
+      'clicked',
+      this._onClicked.bind(this),
+    )
+    this._actorPopupMenuId = this.actor.connect(
+      'popup-menu',
+      this._onKeyboardPopupMenu.bind(this),
+    )
 
     this._menu = null
     this._menuManager = new PopupMenu.PopupMenuManager(this.actor)

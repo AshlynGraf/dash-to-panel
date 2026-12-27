@@ -76,6 +76,12 @@ const T7 = 'waitPanelBoxAllocation'
 
 const MIN_PANEL_SIZE = 22
 
+// GJS keeps every function installed as a vfunc for the life of the shell. This one
+// is outside the class so that it doesn't keep a Panel alive with it.
+function allocateMainPanel(box) {
+  this.set_allocation(box)
+}
+
 export const Panel = GObject.registerClass(
   {},
   class Panel extends St.Widget {
@@ -253,7 +259,7 @@ export const Panel = GObject.registerClass(
         this._injectionManager.overrideMethod(
           Object.getPrototypeOf(this.panel),
           'vfunc_allocate',
-          () => (box) => this._mainPanelAllocate(box),
+          () => allocateMainPanel,
         )
 
         // remove the extra space before the clock when the message-indicator is displayed
@@ -439,10 +445,11 @@ export const Panel = GObject.registerClass(
 
       this.menuManager._changeMenu = this.menuManager._oldChangeMenu
 
-      this._unmappedButtons.forEach((a) => {
+      // _disconnectVisibleId() removes the actor from the list, so loop over a copy.
+      ;[...this._unmappedButtons].forEach((a) => {
         try {
           this._disconnectVisibleId(a)
-        } catch (e) {
+        } catch {
           // actor may have already been destroyed
         }
       })
@@ -702,34 +709,29 @@ export const Panel = GObject.registerClass(
     }
 
     _removePanelMenu(propName) {
-      if (this.statusArea[propName]) {
-        let parent = this.statusArea[propName].container.get_parent()
+      let panelMenu = this.statusArea[propName]
 
-        if (parent) {
-          parent.remove_child(this.statusArea[propName].container)
-        }
+      if (!panelMenu) return
 
-        //calling this.statusArea[propName].destroy(); is buggy for now, gnome-shell never
-        //destroys those panel menus...
-        //since we can't destroy the menu (hence properly disconnect its signals), let's
-        //store it so the next time a panel needs one of its kind, we can reuse it instead
-        //of creating a new one
-        let panelMenu = this.statusArea[propName]
+      panelMenu.container.get_parent()?.remove_child(panelMenu.container)
+      this.menuManager.removeMenu(panelMenu.menu)
+      this.statusArea[propName] = null
 
-        this.menuManager.removeMenu(panelMenu.menu)
-        PERSISTENTSTORAGE[propName].push(panelMenu)
-        this.statusArea[propName] = null
+      if (propName == 'activities') {
+        panelMenu.destroy()
+        return
       }
+
+      // GNOME Shell's date menu and quick settings connect to shell-wide
+      // objects and never disconnect, so a destroyed one would still be called.
+      // Keep them for the next panel that needs one.
+      PERSISTENTSTORAGE[propName].push(panelMenu)
     }
 
     _getPanelMenu(propName, constr) {
       PERSISTENTSTORAGE[propName] = PERSISTENTSTORAGE[propName] || []
 
-      if (!PERSISTENTSTORAGE[propName].length) {
-        PERSISTENTSTORAGE[propName].push(new constr())
-      }
-
-      return PERSISTENTSTORAGE[propName].pop()
+      return PERSISTENTSTORAGE[propName].pop() || new constr()
     }
 
     _adjustForOverview() {
@@ -917,10 +919,6 @@ export const Panel = GObject.registerClass(
       )
       setMap(Pos.RIGHT_BOX, this._rightBox)
       setMap(Pos.DESKTOP_BTN, this._showDesktopButton)
-    }
-
-    _mainPanelAllocate(box) {
-      this.panel.set_allocation(box)
     }
 
     vfunc_allocate(box) {

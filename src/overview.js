@@ -87,6 +87,10 @@ export const Overview = class {
     this._disableHotKeys()
     this._disableExtraShortcut()
     this._disableClickToExit()
+
+    // The vfunc override in _adaptAlloc() keeps this object for the life of the shell.
+    this._panel = null
+    this.taskbar = null
   }
 
   toggleDash(visible) {

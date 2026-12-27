@@ -423,6 +423,12 @@ export const PanelManager = class {
     delete Main.panel.style
     this._desktopIconsUsableArea.destroy()
     this._desktopIconsUsableArea = null
+
+    // GJS keeps the vfunc overrides for the life of the shell, and they hold this
+    // object. Drop the panels so that they aren't kept with it.
+    this.allPanels = []
+    this.primaryPanel = null
+    this.focusedMonitorPanel = null
   }
 
   _emptyFunc() {}
