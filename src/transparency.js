@@ -104,7 +104,11 @@ export const DynamicTransparency = class {
       [
         SETTINGS,
         'changed::trans-dynamic-anim-time',
-        () => this._updateAnimationDuration(),
+        () => {
+          this._updateAnimationDuration()
+          this._setBackground()
+          this._setGradientAndBorder()
+        },
       ],
     )
   }
@@ -152,6 +156,9 @@ export const DynamicTransparency = class {
   _updateColorAndSet() {
     this._updateColor()
     this._setBackground()
+
+    // The automatic border color depends on the background brightness.
+    this._updateBorderAndSet()
   }
 
   _updateAlphaAndSet() {
@@ -273,7 +280,7 @@ export const DynamicTransparency = class {
       this._themeBackground =
         this._getBackgroundImageColor(fakeTheme) ||
         fakeTheme.get_background_color()
-      Main.uiGroup.remove_child(fakePanel)
+      fakePanel.destroy()
     }
 
     return this._themeBackground
@@ -294,7 +301,7 @@ export const DynamicTransparency = class {
           red: pixels[0],
           green: pixels[1],
           blue: pixels[2],
-          alpha: pixels[3],
+          alpha: imageBuf.get_has_alpha() ? pixels[3] : 255,
         }
       }
     } catch (error) {
