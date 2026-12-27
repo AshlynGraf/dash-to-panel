@@ -413,6 +413,7 @@ export const Panel = GObject.registerClass(
     }
 
     disable() {
+      this._showHiddenDesktopWindows(true)
       this.panelStyle.disable()
 
       this._timeoutsHandler.destroy()
@@ -664,6 +665,14 @@ export const Panel = GObject.registerClass(
             'changed::trans-bg-color',
           ],
           () => this._setShowDesktopButtonStyle(),
+        ],
+        [
+          SETTINGS,
+          'changed::show-showdesktop-hover',
+          () => {
+            if (!SETTINGS.get_boolean('show-showdesktop-hover'))
+              this._showHiddenDesktopWindows(true)
+          },
         ],
         [
           DESKTOPSETTINGS,
@@ -1472,11 +1481,7 @@ export const Panel = GObject.registerClass(
             this._timeoutsHandler.add([
               T4,
               SETTINGS.get_int('show-showdesktop-delay'),
-              () => {
-                this._hiddenDesktopWorkspace =
-                  Utils.DisplayWrapper.getWorkspaceManager().get_active_workspace()
-                this._toggleWorkspaceWindows(true, this._hiddenDesktopWorkspace)
-              },
+              () => this._hideWindowsForDesktop(),
             ])
           }
         })
@@ -1488,13 +1493,7 @@ export const Panel = GObject.registerClass(
               : 'showdesktop-button-dark-hovered',
           )
 
-          if (SETTINGS.get_boolean('show-showdesktop-hover')) {
-            if (this._timeoutsHandler.getId(T4)) {
-              this._timeoutsHandler.remove(T4)
-            } else if (this._hiddenDesktopWorkspace) {
-              this._toggleWorkspaceWindows(false, this._hiddenDesktopWorkspace)
-            }
-          }
+          this._showHiddenDesktopWindows()
         })
 
         this.panel.add_child(this._showDesktopButton)
@@ -1544,20 +1543,44 @@ export const Panel = GObject.registerClass(
       )
     }
 
-    _toggleWorkspaceWindows(hide, workspace) {
+    _hideWindowsForDesktop() {
       let time = SETTINGS.get_int('show-showdesktop-time') * 0.001
 
-      workspace.list_windows().forEach((w) => {
-        if (!w.minimized && !w.customJS_ding) {
-          let tweenOpts = {
-            opacity: hide ? 0 : 255,
-            time: time,
+      this._showHiddenDesktopWindows(true)
+      this._hiddenDesktopWindows = Utils.getCurrentWorkspace()
+        .list_windows()
+        .filter(
+          (w) => !w.minimized && !w.customJS_ding && w.get_compositor_private(),
+        )
+
+      this._hiddenDesktopWindows.forEach((w) =>
+        Utils.animateWindowOpacity(w.get_compositor_private(), {
+          opacity: 0,
+          time,
+          transition: 'easeOutQuad',
+        }),
+      )
+    }
+
+    // Shows the windows that hovering the show desktop button hid, including
+    // windows that have since moved to another workspace.
+    _showHiddenDesktopWindows(immediate) {
+      this._timeoutsHandler.remove(T4)
+
+      if (!this._hiddenDesktopWindows) return
+
+      let tweenOpts = immediate
+        ? null
+        : {
+            time: SETTINGS.get_int('show-showdesktop-time') * 0.001,
             transition: 'easeOutQuad',
           }
 
-          Utils.animateWindowOpacity(w.get_compositor_private(), tweenOpts)
-        }
-      })
+      this._hiddenDesktopWindows.forEach((w) =>
+        Utils.restoreWindowOpacity(w, tweenOpts),
+      )
+
+      this._hiddenDesktopWindows = null
     }
 
     _onShowDesktopButtonPress() {
