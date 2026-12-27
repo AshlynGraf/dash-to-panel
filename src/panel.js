@@ -818,6 +818,9 @@ export const Panel = GObject.registerClass(
         topOffset = position == St.Side.TOP ? gsTopPanelHeight : 0
       }
 
+      // A vertical panel starts below the kept GNOME Shell top bar.
+      let availableHeight = this.monitor.height - gsTopPanelHeight
+
       if (vertical) {
         if (!SETTINGS.get_boolean('group-apps')) {
           // add window title width and side padding of _dtpIconContainer when vertical
@@ -831,7 +834,7 @@ export const Panel = GObject.registerClass(
         this.varCoord = { c1: 'y1', c2: 'y2' }
 
         w = innerSize
-        h = this.monitor.height * length - topBottomMargins - gsTopPanelHeight
+        h = availableHeight * length - topBottomMargins
         dockMode = !!dynamic || topBottomMargins > 0 || h < this.monitor.height
         fixedPadding = sidePadding * scaleFactor
         varPadding = topBottomPadding * scaleFactor
@@ -869,11 +872,11 @@ export const Panel = GObject.registerClass(
         if (!vertical && anchor == Pos.MIDDLE)
           x += (this.monitor.width - w - sideMargins) * 0.5
         else if (vertical && anchor == Pos.MIDDLE)
-          y += (this.monitor.height - h - topBottomMargins) * 0.5
+          y += (availableHeight - h - topBottomMargins) * 0.5
         else if (!vertical && anchor == Pos.END)
           x += this.monitor.width - w - sideMargins
         else if (vertical && anchor == Pos.END)
-          y += this.monitor.height - h - topBottomMargins
+          y += availableHeight - h - topBottomMargins
       }
 
       innerSize -= fixedPadding * 2

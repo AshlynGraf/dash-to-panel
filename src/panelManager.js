@@ -137,6 +137,7 @@ export const PanelManager = class {
     this._oldUpdateHotCorners = Main.layoutManager._updateHotCorners
     Main.layoutManager._updateHotCorners = newUpdateHotCorners.bind(
       Main.layoutManager,
+      this,
     )
     Main.layoutManager._updateHotCorners()
 
@@ -765,11 +766,12 @@ export const PanelManager = class {
       monitor =
         monitor ||
         Main.layoutManager.findMonitorForActor(boxPointer.sourceActor)
-      let panel = Utils.find(
-        global.dashToPanel.panels,
-        (p) => p.monitor == monitor,
-      )
-      let excess = alloc.natural_size + panel.outerSize + 10 - monitor.height // 10 is arbitrary
+      let panel = this.allPanels.find((p) => p.monitor == monitor)
+      // A vertical panel doesn't take any of the monitor's height.
+      let panelHeight = panel && !panel.geom.vertical ? panel.geom.outerSize : 0
+      let excess = monitor
+        ? alloc.natural_size + panelHeight + 10 - monitor.height // 10 is arbitrary
+        : 0
 
       if (excess > 0) {
         alloc.natural_size -= excess
@@ -933,7 +935,7 @@ export const IconAnimator = class {
   }
 }
 
-function newUpdateHotCorners() {
+function newUpdateHotCorners(panelManager) {
   // destroy old hot corners
   this.hotCorners.forEach(function (corner) {
     if (corner) corner.destroy()
@@ -1008,15 +1010,16 @@ function newUpdateHotCorners() {
 
     if (haveTopLeftCorner) {
       let corner = new Layout.HotCorner(this, monitor, cornerX, cornerY)
+      // GNOME Shell sets the size from the height of its panel box, which can
+      // hold a vertical panel, so cap it at the thickness of a top bar.
+      let maxSize = panel?.geom.innerSize || panelManager.gsTopPanelHeight
 
       corner.setBarrierSize = (size) =>
         Object.getPrototypeOf(corner).setBarrierSize.call(
           corner,
-          Math.min(size, panel.geom.gsTopPanelHeight),
+          Math.min(size, maxSize),
         )
-      corner.setBarrierSize(
-        panel ? panel.geom.innerSize : panel.geom.gsTopPanelHeight,
-      )
+      corner.setBarrierSize(maxSize)
       this.hotCorners.push(corner)
     } else {
       this.hotCorners.push(null)
@@ -1119,6 +1122,9 @@ function _newLookingGlassResize() {
     global.dashToPanel.panels,
     (p) => p.monitor == Main.layoutManager.primaryMonitor,
   )
+
+  if (!primaryMonitorPanel) return this._oldResize()
+
   let topOffset =
     primaryMonitorPanel.geom.position == St.Side.TOP
       ? primaryMonitorPanel.geom.outerSize +

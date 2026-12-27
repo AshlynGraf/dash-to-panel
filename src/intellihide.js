@@ -460,7 +460,10 @@ export const Intellihide = class {
     let geom = this._dtpPanel.geom
     let position = geom.position
     let varCoordX1 = this._monitor.x
-    let varCoordY1 = this._monitor.y + geom.gsTopPanelHeight // if vertical, ignore the original GS panel if present
+    // A vertical panel starts below the kept GNOME Shell top bar. A top panel
+    // is revealed from the top edge of the monitor, above that bar.
+    let varCoordY1 =
+      this._monitor.y + (geom.vertical ? geom.gsTopPanelHeight : 0)
     let varOffset = {}
 
     if (geom.dockMode && SETTINGS.get_boolean(limitSizeSetting)) {
