@@ -309,7 +309,7 @@ export const TaskbarAppIcon = GObject.registerClass(
         ],
         [
           SETTINGS,
-          'changed::progress-show-count',
+          ['changed::progress-show-count', 'changed::progress-show-bar'],
           this._handleNotifications.bind(this),
         ],
         [
@@ -1667,10 +1667,18 @@ export const TaskbarAppIcon = GObject.registerClass(
     }
 
     _handleNotifications() {
-      if (!this._nWindows && !this.window) return
-
       let monitor = this.dtpPanel.panelManager.notificationsMonitor
       let state = monitor.getState(this.app)
+      // The bar only shows on icons that have windows.
+      let showProgress =
+        (this._nWindows || this.window) &&
+        state?.['progress-visible'] &&
+        SETTINGS.get_boolean('progress-show-bar')
+
+      this._updateProgressBar(showProgress ? state.progress : -1)
+
+      if (!this._nWindows && !this.window) return
+
       let count = 0
 
       if (!state) return
@@ -1690,6 +1698,85 @@ export const TaskbarAppIcon = GObject.registerClass(
       this._notificationsCount = count
 
       this._maybeUpdateNumberOverlay()
+    }
+
+    /**
+     * Shows a progress bar over the icon, or removes it.
+     *
+     * @param {number} progress - Fraction from 0 to 1, or a negative number to
+     * remove the bar.
+     */
+    _updateProgressBar(progress) {
+      if (!(progress >= 0)) {
+        this._progressBar?.destroy()
+        this._progressBar = null
+        return
+      }
+
+      progress = Math.min(progress, 1)
+
+      if (!this._progressBar) {
+        this._progressBar = new St.DrawingArea({
+          x_expand: true,
+          y_expand: true,
+        })
+        this._progressBar.connect('repaint', () => this._drawProgressBar())
+        this._dtpIconContainer.insert_child_below(
+          this._progressBar,
+          this._numberOverlayBin,
+        )
+      } else if (progress == this._progress) return
+
+      this._progress = progress
+      this._progressBar.queue_repaint()
+    }
+
+    _drawProgressBar() {
+      let [width, height] = this._progressBar.get_surface_size()
+      let cr = this._progressBar.get_context()
+      let scaleFactor = Utils.getScaleFactor()
+      let iconSize = this.icon.iconSize * scaleFactor
+      let barWidth = Math.round(iconSize * 0.8)
+      let barHeight = Math.max(Math.round(iconSize / 10), 3 * scaleFactor)
+      let x = Math.round((width - barWidth) / 2)
+      let y = Math.round((height + iconSize) / 2 - barHeight)
+      let addRoundedBar = (left, top, length, thickness) => {
+        let radius = thickness / 2
+
+        cr.newSubPath()
+        cr.arc(
+          left + length - radius,
+          top + radius,
+          radius,
+          -Math.PI / 2,
+          Math.PI / 2,
+        )
+        cr.arc(left + radius, top + radius, radius, Math.PI / 2, Math.PI * 1.5)
+        cr.closePath()
+      }
+
+      cr.setSourceRGBA(0, 0, 0, 0.6)
+      addRoundedBar(x, y, barWidth, barHeight)
+      cr.fill()
+
+      // The filled part is the inner bar clipped to the progress.
+      cr.rectangle(
+        x + scaleFactor,
+        y,
+        (barWidth - 2 * scaleFactor) * this._progress,
+        barHeight,
+      )
+      cr.clip()
+      cr.setSourceRGBA(1, 1, 1, 0.9)
+      addRoundedBar(
+        x + scaleFactor,
+        y + scaleFactor,
+        barWidth - 2 * scaleFactor,
+        barHeight - 2 * scaleFactor,
+      )
+      cr.fill()
+
+      cr.$dispose()
     }
 
     _maybeUpdateNumberOverlay() {
