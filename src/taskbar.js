@@ -489,6 +489,18 @@ export const Taskbar = class extends EventEmitter {
       this._waitIdleId = 0
     }
 
+    // GNOME Shell keeps drag monitors in a module list until they're removed.
+    if (this._dragMonitor) {
+      DND.removeDragMonitor(this._dragMonitor)
+      this._dragMonitor = null
+    }
+
+    // An app grid icon being dragged keeps the placeholder made for it.
+    if (this._dragInfo?.[1]._dashItemContainer instanceof DragPlaceholderItem)
+      delete this._dragInfo[1]._dashItemContainer
+
+    this._dragInfo = null
+
     this._timeoutsHandler.destroy()
     this.iconAnimator.destroy()
 
@@ -660,7 +672,7 @@ export const Taskbar = class extends EventEmitter {
 
       if (initial != this.fullScrollView && !this._waitIdleId) {
         this._waitIdleId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
-          this._getAppIcons().forEach((a) => a.updateTitleStyle())
+          this.getTaskbarAppIcons().forEach((a) => a.updateTitleStyle())
           this._waitIdleId = 0
 
           return GLib.SOURCE_REMOVE
@@ -688,12 +700,12 @@ export const Taskbar = class extends EventEmitter {
   _onDragCancelled() {
     this._dragCancelled = true
 
-    if (this._dragInfo) {
+    // The dragged icon can be removed from the taskbar during the drag.
+    if (this._dragInfo && this._isInTaskbar(this._dragInfo[1]))
       this._box.set_child_at_index(
         this._dragInfo[1]._dashItemContainer,
         this._dragInfo[0],
       )
-    }
 
     this._endDrag()
   }
@@ -725,6 +737,11 @@ export const Taskbar = class extends EventEmitter {
     this._toggleFavoriteHighlight()
   }
 
+  // Compares JS objects, as the container of a removed icon is already destroyed.
+  _isInTaskbar(appIcon) {
+    return this._box.get_children().includes(appIcon._dashItemContainer)
+  }
+
   _onDragMotion(dragEvent) {
     let app = Dash.Dash.getAppFromSource(dragEvent.source)
     if (app == null) return DND.DragMotionResult.CONTINUE
@@ -742,7 +759,7 @@ export const Taskbar = class extends EventEmitter {
     let cssFuncName = (show ? 'add' : 'remove') + '_style_class_name'
 
     if (this.showFavorites)
-      this._getAppIcons()
+      this.getTaskbarAppIcons()
         .filter(
           (appIcon) =>
             (this.usingLaunchers && appIcon.isLauncher) ||
@@ -935,35 +952,36 @@ export const Taskbar = class extends EventEmitter {
     return item
   }
 
-  // Return an array with the "proper" appIcons currently in the taskbar
+  // The icons that can be reordered by a drag, including the app grid icon that a
+  // drag placeholder stands for
   _getAppIcons() {
-    // Only consider children which are "proper" icons and which are not
-    // animating out (which means they will be destroyed at the end of
-    // the animation)
-    return this._getTaskbarIcons().map(function (actor) {
-      return actor.child._delegate
-    })
+    return this._box
+      .get_children()
+      .filter((actor) => actor.child?._delegate?.icon && !actor.animatingOut)
+      .map((actor) => actor.child._delegate)
   }
 
+  // The appIcons created by this taskbar which are not animating out
+  getTaskbarAppIcons() {
+    return this._getTaskbarIcons().map((item) => item.child._delegate)
+  }
+
+  // The containers of the icons created by this taskbar. A drag placeholder isn't
+  // one of them: it has none of their methods and stands for an app grid icon.
+  // Containers that are animating out are destroyed at the end of the animation.
   _getTaskbarIcons(includeAnimated) {
-    return this._box.get_children().filter(function (actor) {
-      return (
-        actor.child &&
-        actor.child._delegate &&
-        actor.child._delegate.icon &&
-        (includeAnimated || !actor.animatingOut)
+    return this._box
+      .get_children()
+      .filter(
+        (actor) =>
+          actor instanceof TaskbarItemContainer &&
+          actor.child?._delegate?.icon &&
+          (includeAnimated || !actor.animatingOut),
       )
-    })
   }
 
   _updateAppIcons() {
-    let appIcons = this._getAppIcons()
-
-    appIcons
-      .filter((icon) => icon.constructor === AppIcons.TaskbarAppIcon)
-      .forEach((icon) => {
-        icon.updateIcon()
-      })
+    this.getTaskbarAppIcons().forEach((icon) => icon.updateIcon())
   }
 
   _itemMenuStateChanged(item, opened) {
@@ -1153,6 +1171,17 @@ export const Taskbar = class extends EventEmitter {
 
     //if needed, reorder the existing appIcons and create the missing ones
     let currentPosition = 0
+
+    // The box also has children that aren't in currentAppIcons, so place an icon
+    // after the one that precedes it instead of at its position.
+    let placeItem = (item) => {
+      if (currentPosition)
+        this._box.insert_child_above(item, currentAppIcons[currentPosition - 1])
+      else this._box.insert_child_at_index(item, 0)
+
+      currentAppIcons.splice(currentPosition, 0, item)
+    }
+
     for (let i = 0, l = expectedAppInfos.length; i < l; ++i) {
       let neededAppIcons =
         this.isGroupApps || !expectedAppInfos[i].windows.length
@@ -1178,16 +1207,12 @@ export const Taskbar = class extends EventEmitter {
             appIcon.child._delegate.window == neededAppIcons[j].window,
         )
 
-        if (
-          matchingAppIconIndex > 0 &&
-          matchingAppIconIndex != currentPosition
-        ) {
+        if (matchingAppIconIndex > currentPosition) {
           //moved icon, reposition it
-          this._box.remove_child(currentAppIcons[matchingAppIconIndex])
-          this._box.insert_child_at_index(
-            currentAppIcons[matchingAppIconIndex],
-            currentPosition,
-          )
+          let [movedItem] = currentAppIcons.splice(matchingAppIconIndex, 1)
+
+          this._box.remove_child(movedItem)
+          placeItem(movedItem)
         } else if (matchingAppIconIndex < 0) {
           //the icon doesn't exist yet, create a new one
           let newAppIcon = this._createAppItem(
@@ -1196,8 +1221,7 @@ export const Taskbar = class extends EventEmitter {
             neededAppIcons[j].isLauncher,
           )
 
-          this._box.insert_child_at_index(newAppIcon, currentPosition)
-          currentAppIcons.splice(currentPosition, 0, newAppIcon)
+          placeItem(newAppIcon)
 
           // Skip animations on first run when adding the initial set
           // of items, to avoid all items zooming in at once
@@ -1297,7 +1321,7 @@ export const Taskbar = class extends EventEmitter {
 
     if (this.dtpPanel.isPrimary) hotkeyAppNumbers = {}
 
-    this._getAppIcons().forEach((icon) => {
+    this.getTaskbarAppIcons().forEach((icon) => {
       if (
         this.dtpPanel.isPrimary &&
         (!hotkeyAppNumbers[icon.app] || this.allowSplitApps)
@@ -1325,8 +1349,7 @@ export const Taskbar = class extends EventEmitter {
   }
 
   toggleHotkeysNumberOverlay(activate) {
-    let appIcons = this._getAppIcons()
-    appIcons.forEach(function (icon) {
+    this.getTaskbarAppIcons().forEach((icon) => {
       icon.toggleHotkeysNumberOverlay(
         activate ? SETTINGS.get_string('hotkeys-overlay-combo') : false,
       )
@@ -1352,7 +1375,7 @@ export const Taskbar = class extends EventEmitter {
 
     let isVertical = this.dtpPanel.geom.vertical
 
-    if (!this._box.contains(source) && !source._dashItemContainer) {
+    if (!source._dashItemContainer && !this._box.contains(source)) {
       //not an appIcon of the taskbar, probably from the applications view
       source._dashItemContainer = new DragPlaceholderItem(
         source,
@@ -1361,6 +1384,9 @@ export const Taskbar = class extends EventEmitter {
       )
       this._box.insert_child_above(source._dashItemContainer, null)
     }
+
+    // An icon of another taskbar, or one that was removed during the drag
+    if (!this._isInTaskbar(source)) return DND.DragMotionResult.NO_DROP
 
     let sizeProp = isVertical ? 'height' : 'width'
     let posProp = isVertical ? 'y' : 'x'
@@ -1445,6 +1471,10 @@ export const Taskbar = class extends EventEmitter {
 
     let appIcons = this._getAppIcons()
     let sourceIndex = appIcons.indexOf(source)
+
+    // The dragged icon was removed during the drag
+    if (sourceIndex < 0) return false
+
     let usingLaunchers = !this.isGroupApps && this.usingLaunchers
 
     // dragging the icon to its original position
@@ -1460,7 +1490,7 @@ export const Taskbar = class extends EventEmitter {
       sourceIndex + (sourceIndex > this._dragInfo[0] ? -1 : 1)
     let favoriteIndex =
       replacingIndex >= 0
-        ? appFavorites.getFavorites().indexOf(appIcons[replacingIndex].app)
+        ? appFavorites.getFavorites().indexOf(appIcons[replacingIndex]?.app)
         : 0
     let sameApps = this.allowSplitApps
       ? []
@@ -1612,7 +1642,7 @@ export const Taskbar = class extends EventEmitter {
   }
 
   popupFocusedAppSecondaryMenu() {
-    let appIcons = this._getAppIcons()
+    let appIcons = this.getTaskbarAppIcons()
 
     for (let i in appIcons) {
       if (appIcons[i].app == tracker.focus_app) {

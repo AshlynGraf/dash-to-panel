@@ -221,7 +221,7 @@ export const Overview = class {
     let seenApps = {}
     let apps = []
 
-    this.taskbar._getAppIcons().forEach((appIcon) => {
+    this.taskbar.getTaskbarAppIcons().forEach((appIcon) => {
       if (!seenApps[appIcon.app] || this.taskbar.allowSplitApps) {
         apps.push(appIcon)
       }
