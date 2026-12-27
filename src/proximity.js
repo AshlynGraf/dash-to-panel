@@ -51,28 +51,61 @@ class ProximityActorWatch extends ProximityRectWatch {
   constructor(actor, monitorIndex, mode, xThreshold, yThreshold, handler) {
     super(null, monitorIndex, mode, xThreshold, yThreshold, handler)
     this.actor = actor
+    this.onRectChanged = null
 
-    this._allocationChangedId = actor.connect('notify::allocation', () =>
-      this._updateWatchRect(),
-    )
+    // The stage position also changes when a parent moves, so watch them too.
+    this._allocationWatches = []
+
+    for (let a = actor; a && a != global.stage; a = a.get_parent()) {
+      this._allocationWatches.push([
+        a,
+        a.connect('notify::allocation', () => this._updateWatchRect()),
+      ])
+    }
 
     this._updateWatchRect()
   }
 
   destroy() {
-    this.actor.disconnect(this._allocationChangedId)
+    this._allocationWatches.forEach(([a, id]) => a.disconnect(id))
+    this._allocationWatches = []
   }
 
   _updateWatchRect() {
-    let [actorX, actorY] = this.actor.get_position()
-
-    this.rect = new Mtk.Rectangle({
-      x: actorX - this.threshold[0],
-      y: actorY - this.threshold[1],
-      width: this.actor.width + this.threshold[0] * 2,
-      height: this.actor.height + this.threshold[1] * 2,
+    let { x, y, width, height } =
+      this.actor.getOverlapBox?.() ?? getStageBox(this.actor)
+    let rect = new Mtk.Rectangle({
+      x: x - this.threshold[0],
+      y: y - this.threshold[1],
+      width: width + this.threshold[0] * 2,
+      height: height + this.threshold[1] * 2,
     })
+
+    if (this.rect?.equal(rect)) return
+
+    this.rect = rect
+    this.onRectChanged?.()
   }
+}
+
+/**
+ * Returns the actor's area in stage coordinates, from the allocations of the
+ * actor and its parents. Translations, such as the one intellihide uses to
+ * hide a panel, are left out.
+ */
+export function getStageBox(actor) {
+  let box = actor.get_allocation_box()
+  let x = box.x1
+  let y = box.y1
+
+  for (let parent = actor.get_parent(); parent; parent = parent.get_parent()) {
+    let parentBox = parent.get_allocation_box()
+
+    x += parentBox.x1
+    y += parentBox.y1
+  }
+
+  return { x, y, width: box.get_width(), height: box.get_height() }
 }
 
 export const ProximityManager = class {
@@ -103,6 +136,7 @@ export const ProximityManager = class {
       handler,
     )
 
+    watch.onRectChanged = () => this._queueUpdate()
     this._watches[this._counter] = watch
     this.update()
 
@@ -232,6 +266,8 @@ export const ProximityManager = class {
   }
 
   _queueUpdate(noDelay) {
+    if (!Object.keys(this._watches).length) return
+
     if (!noDelay && this._timeoutsHandler.getId(T1)) {
       //limit the number of updates
       this._pendingUpdate = true

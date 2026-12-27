@@ -98,7 +98,7 @@ export const Intellihide = class {
 
     if (this._hidesFromWindows()) {
       let watched = SETTINGS.get_boolean('intellihide-hide-from-windows')
-        ? this._panelBox.get_parent()
+        ? this._dtpPanel
         : new Mtk.Rectangle({
             x: this._monitor.x,
             y: this._monitor.y,
