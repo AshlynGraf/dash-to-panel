@@ -1321,12 +1321,18 @@ export const TaskbarAppIcon = GObject.registerClass(
       }
     }
 
+    // The windows this icon shows in the preview menu. While its hotkey cycles
+    // through them, the icon of a single window shows all the windows of its app.
+    getPreviewWindows() {
+      return this.window && !this._hotkeysCycle
+        ? [this.window]
+        : this.getAppIconInterestingWindows()
+    }
+
     _updateWindows() {
-      let windows = [this.window]
+      let windows = this.getPreviewWindows()
 
       if (!this.window) {
-        windows = this.getAppIconInterestingWindows()
-
         this._nWindows = windows.length
 
         for (let i = 1; i <= MAX_INDICATORS; i++) {
