@@ -148,6 +148,8 @@ export const PreviewMenu = GObject.registerClass(
             'changed::window-preview-show-title',
           ],
           () => {
+            // Open previews keep the header and sizes they were built with.
+            if (this.opened) this.close(true)
             this._refreshGlobals()
             this._updateClip()
           },
