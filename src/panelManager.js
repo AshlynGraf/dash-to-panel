@@ -393,6 +393,8 @@ export const PanelManager = class {
     if (reset) return
 
     this._monitorsRequest++
+    this._endOverviewSpread()
+    this._restoreOverviewMonitor()
 
     this._injectionManager.clear()
 
@@ -492,6 +494,7 @@ export const PanelManager = class {
     this.focusedMonitorPanel = this.allPanels.find((p) => p.monitor == monitor)
 
     if (!this.checkIfFocusedMonitor(monitor)) {
+      this._overviewConstraints ??= Main.overview._overview.get_constraints()
       Main.overview._overview.clear_constraints()
       Main.overview._overview.add_constraint(
         new Layout.MonitorConstraint({ index: monitor.index }),
@@ -511,6 +514,24 @@ export const PanelManager = class {
     }
   }
 
+  _restoreOverviewMonitor() {
+    let workspacesDisplay = Main.overview._overview._controls._workspacesDisplay
+
+    this.focusedMonitorPanel = null
+
+    // Put back the constraints that setFocusedMonitor() replaced, if it did.
+    if (this._overviewConstraints) {
+      Main.overview._overview.clear_constraints()
+      this._overviewConstraints.forEach((c) =>
+        Main.overview._overview.add_constraint(c),
+      )
+      this._overviewConstraints = null
+    }
+
+    workspacesDisplay._primaryIndex = Main.layoutManager.primaryIndex
+    Main.overview._overview._controls.layout_manager._updateWorkAreaBox()
+  }
+
   showFocusedAppInOverview(app, keepOverviewOpen) {
     if (app == this.focusedApp) {
       if (!keepOverviewOpen && Main.overview._shown) Main.overview.hide()
@@ -525,22 +546,32 @@ export const PanelManager = class {
 
     this.focusedApp = app
 
-    if (!this._signalsHandler.hasLabel('overview-spread')) {
-      let hasWorkspaces = Main.sessionMode.hasWorkspaces
+    if (!this._spread) {
+      let disabledActions = []
       let maybeDisableWorkspacesClick = () => {
         if (!isolateWorkspaces)
-          Utils.getOverviewWorkspaces().forEach(
-            (w) => (w._container.get_actions()[0].enabled = false),
-          )
+          Utils.getOverviewWorkspaces().forEach((w) => {
+            let action = w._container.get_actions()[0]
+
+            if (action?.enabled) {
+              action.enabled = false
+              disabledActions.push(action)
+            }
+          })
       }
       let isIncludedWindow = (metaWindow) =>
         !this.focusedApp ||
         tracker.get_window_app(metaWindow) == this.focusedApp
 
+      this._spread = {
+        hasWorkspaces: Main.sessionMode.hasWorkspaces,
+        isMyWindow: Workspace.prototype._isMyWindow,
+        disabledActions,
+      }
+
       Main.sessionMode.hasWorkspaces = isolateWorkspaces
       maybeDisableWorkspacesClick()
 
-      Workspace.prototype._oldIsMyWindow = Workspace.prototype._isMyWindow
       Workspace.prototype._isMyWindow = function (metaWindow) {
         if (!metaWindow) return false
 
@@ -586,14 +617,7 @@ export const PanelManager = class {
                 }
               })
 
-            this.focusedApp = null
-            this.focusedWorkspace = null
-            this._signalsHandler.removeWithLabel('overview-spread')
-
-            Main.sessionMode.hasWorkspaces = hasWorkspaces
-
-            Workspace.prototype._isMyWindow = Workspace.prototype._oldIsMyWindow
-            delete Workspace.prototype._oldIsMyWindow
+            this._endOverviewSpread()
           },
         ],
       )
@@ -618,6 +642,20 @@ export const PanelManager = class {
         metaWindows.forEach((mw) => w._doAddWindow(mw))
       })
     } else Main.overview.show()
+  }
+
+  _endOverviewSpread() {
+    if (!this._spread) return
+
+    this._signalsHandler.removeWithLabel('overview-spread')
+
+    Main.sessionMode.hasWorkspaces = this._spread.hasWorkspaces
+    Workspace.prototype._isMyWindow = this._spread.isMyWindow
+    this._spread.disabledActions.forEach((a) => (a.enabled = true))
+
+    this.focusedApp = null
+    this.focusedWorkspace = null
+    this._spread = null
   }
 
   _newSetPrimaryWorkspaceVisible(visible) {
