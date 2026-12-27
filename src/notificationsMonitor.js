@@ -33,6 +33,9 @@ export const NotificationsMonitor = class extends EventEmitter {
     super()
 
     this._state = {}
+    // App id and signal label of each message tray source. An app can have
+    // several sources, such as one for each window demanding attention.
+    this._traySources = new Map()
     this._signalsHandler = new Utils.GlobalSignalsHandler()
 
     // pretty much useless, but might as well keep it for now
@@ -75,9 +78,10 @@ export const NotificationsMonitor = class extends EventEmitter {
 
     this._releaseUnityDBus()
     this._signalsHandler.destroy()
+    this._traySources.clear()
   }
 
-  _updateState(appId, state, ignoreMapping) {
+  _getStateId(appId, ignoreMapping) {
     // depending of the notification source, some app id end
     // with ".desktop" and some don't ¯\_(ツ)_/¯
     appId = appId.replace('.desktop', '')
@@ -90,7 +94,11 @@ export const NotificationsMonitor = class extends EventEmitter {
           knownIdMappings[k].some((regex) => appId.match(regex)),
         ) || appId
 
-    appId = `${appId}.desktop`
+    return `${appId}.desktop`
+  }
+
+  _updateState(appId, state, ignoreMapping) {
+    appId = this._getStateId(appId, ignoreMapping)
     this._state[appId] = this._state[appId] || this._getDefaultState()
 
     if (this._mergeState(appId, state)) this.emit(`update-${appId}`)
@@ -99,6 +107,7 @@ export const NotificationsMonitor = class extends EventEmitter {
   _getDefaultState() {
     return {
       count: 0, // Unity
+      unityUrgent: false, // Unity
       trayCount: 0, // MessageTray
       trayUrgent: false, // MessageTray
       urgent: false, // Unity add MessageTray combined
@@ -121,7 +130,7 @@ export const NotificationsMonitor = class extends EventEmitter {
     }
 
     this._state[appId].urgent =
-      state.urgent ||
+      this._state[appId].unityUrgent ||
       (this._state[appId].trayUrgent && this._state[appId].trayCount) ||
       false
 
@@ -163,6 +172,12 @@ export const NotificationsMonitor = class extends EventEmitter {
     for (let property in properties)
       updates[property] = properties[property].unpack()
 
+    // The merged state computes urgent from both sources.
+    if ('urgent' in updates) {
+      updates.unityUrgent = updates.urgent
+      delete updates.urgent
+    }
+
     this._updateState(appId, updates)
   }
 
@@ -172,29 +187,40 @@ export const NotificationsMonitor = class extends EventEmitter {
       source?.app?.id ||
       (source?.policy instanceof MessageTray.NotificationApplicationPolicy &&
         source.policy.id)
+    let updateTray = (appId) => {
+      let stateId = this._getStateId(appId)
+      let sources = [...this._traySources]
+        .filter(([, info]) => this._getStateId(info.appId) == stateId)
+        .map(([source]) => source)
+
+      this._updateState(appId, {
+        // always source.unseenCount might be less annoying
+        trayCount: sources.reduce((total, source) => total + source.count, 0),
+        trayUrgent: sources.some((source) =>
+          source.notifications.some(
+            (n) =>
+              n.urgency > MessageTray.Urgency.NORMAL ||
+              source.constructor.name == 'WindowAttentionSource', // private type from gnome-shell
+          ),
+        ),
+      })
+    }
+    let lastSourceId = 0
     let addSource = (tray, source) => {
       let appId = getSourceId(source)
-      let updateTray = () => {
-        this._updateState(appId, {
-          trayCount: source.count, // always source.unseenCount might be less annoying
-          trayUrgent: !!source.notifications.find((n) => {
-            return (
-              n.urgency > MessageTray.Urgency.NORMAL ||
-              source.constructor.name == 'WindowAttentionSource' // private type from gnome-shell
-            )
-          }),
-        })
-      }
 
-      if (!appId) return
+      if (!appId || this._traySources.has(source)) return
 
-      this._signalsHandler.addWithLabel(appId, [
+      let label = `tray-source-${++lastSourceId}`
+
+      this._traySources.set(source, { appId, label })
+      this._signalsHandler.addWithLabel(label, [
         source,
         'notify::count',
-        updateTray,
+        () => updateTray(appId),
       ])
 
-      updateTray()
+      updateTray(appId)
     }
 
     this._signalsHandler.add(
@@ -203,9 +229,13 @@ export const NotificationsMonitor = class extends EventEmitter {
         Main.messageTray,
         'source-removed',
         (tray, source) => {
-          let appId = getSourceId(source)
+          let info = this._traySources.get(source)
 
-          if (appId) this._signalsHandler.removeWithLabel(appId)
+          if (!info) return
+
+          this._traySources.delete(source)
+          this._signalsHandler.removeWithLabel(info.label)
+          updateTray(info.appId)
         },
       ],
     )
