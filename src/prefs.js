@@ -91,7 +91,13 @@ function setShortcut(settings, shortcutName) {
   }
 }
 
-function checkHotkeyPrefix(settings) {
+function checkHotkeyPrefix(windowSettings) {
+  // The window's settings are shared, and delay() would also hold back the
+  // writes made through them later, so batch these writes on their own.
+  let settings = new Gio.Settings({
+    settings_schema: windowSettings.settings_schema,
+  })
+
   settings.delay()
 
   let hotkeyPrefix = settings.get_string('hotkey-prefix-text')
@@ -1215,6 +1221,12 @@ const Preferences = class {
       if (panelLengthScale.valueChangedId) {
         panel_length_scale.disconnect(panelLengthScale.valueChangedId)
         panelLengthScale.valueChangedId = 0
+      }
+
+      // A change that is still pending would replace the new value.
+      if (panelLengthScale.timeoutId) {
+        GLib.Source.remove(panelLengthScale.timeoutId)
+        panelLengthScale.timeoutId = 0
       }
 
       if (value != -1) connectValueChanged(panel_length_scale, panelLengthScale)
@@ -3415,24 +3427,22 @@ const Preferences = class {
     ]
 
     let connectValueChanged = (scaleObj, scaleInfo) => {
-      let timeoutId = 0
-
       scaleObj = scaleObj || this._builder.get_object(scaleInfo.objectName)
 
       scaleInfo.valueChangedId = scaleObj.connect('value-changed', () => {
         // Avoid settings the size consinuosly
-        if (timeoutId > 0) GLib.Source.remove(timeoutId)
+        if (scaleInfo.timeoutId) GLib.Source.remove(scaleInfo.timeoutId)
 
-        timeoutId = GLib.timeout_add(
+        scaleInfo.timeoutId = GLib.timeout_add(
           GLib.PRIORITY_DEFAULT,
           SCALE_UPDATE_TIMEOUT,
           () => {
             let value = scaleObj.get_value()
 
+            scaleInfo.timeoutId = 0
             scaleInfo.setValue
               ? scaleInfo.setValue(value)
               : this._settings.set_int(scaleInfo.valueName, value)
-            timeoutId = 0
 
             return GLib.SOURCE_REMOVE
           },
