@@ -171,6 +171,8 @@ export const Intellihide = class {
     // Temporary and notification holds can't be released while this is disabled.
     // Enabling restores the notification hold if it's still needed.
     this._holdStatus &= Hold.PERMANENT
+
+    Utils.setDisplayUnredirect(true, this)
   }
 
   destroy() {
@@ -304,7 +306,7 @@ export const Intellihide = class {
       [
         this._panelBox,
         'notify::visible',
-        () => Utils.setDisplayUnredirect(!this._panelBox.visible),
+        () => Utils.setDisplayUnredirect(!this._panelBox.visible, this),
       ],
       [
         SETTINGS,
@@ -317,13 +319,16 @@ export const Intellihide = class {
         () => this._syncNotifyHold(),
       ],
     )
+
+    Utils.setDisplayUnredirect(!this._panelBox.visible, this)
   }
 
   _setTrackPanel(enable) {
     let actorData = Utils.getTrackedActorData(this._panelBox)
 
     actorData.affectsStruts = !enable
-    actorData.trackFullscreen = !enable
+    // Panel._adjustForOverview() turns this back on after the overview.
+    actorData.trackFullscreen = !enable && !Main.overview.visibleTarget
 
     this._panelBox.visible = enable ? enable : this._panelBox.visible
 

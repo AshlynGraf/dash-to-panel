@@ -736,8 +736,9 @@ export const Panel = GObject.registerClass(
       let isShown = !isOverview || isOverviewFocusedMonitor
       let actorData = Utils.getTrackedActorData(this.panelBox)
 
-      // prevent the "chrome" to update the panelbox visibility while in overview
-      actorData.trackFullscreen = !isOverview
+      // prevent the "chrome" to update the panelbox visibility while in overview.
+      // Intellihide handles fullscreen windows itself.
+      actorData.trackFullscreen = !isOverview && !this.intellihide?.enabled
 
       this.panelBox[isShown ? 'show' : 'hide']()
     }
