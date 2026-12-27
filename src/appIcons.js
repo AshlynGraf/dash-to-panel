@@ -67,6 +67,8 @@ const T6 = 'displayProperIndicatorTimeout'
 //right padding defined for .overview-label in stylesheet.css
 const TITLE_RIGHT_PADDING = 8
 const DOUBLE_CLICK_DELAY_MS = 450
+// Matches the fade-in time of GNOME Shell's dash labels.
+const LABEL_SHOW_TIME = 150
 
 let LABEL_GAP = 5
 let MAX_INDICATORS = 4
@@ -2051,15 +2053,9 @@ export function ItemShowLabel() {
 
   this.label.set_position(Math.round(x), Math.round(y))
 
-  let duration = Dash.DASH_ITEM_LABEL_SHOW_TIME
-
-  if (duration > 1) {
-    duration /= 1000
-  }
-
   Utils.animate(this.label, {
     opacity: 255,
-    time: duration,
+    time: LABEL_SHOW_TIME / 1000,
     transition: 'easeOutQuad',
   })
 }
