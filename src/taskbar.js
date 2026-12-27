@@ -529,9 +529,6 @@ export const Taskbar = class extends EventEmitter {
   // Puts every item back in place at once, without animating.
   _resetIconAnimations() {
     this._getTaskbarIcons(true).forEach((item) => {
-      // Drag placeholders aren't animated.
-      if (!(item instanceof TaskbarItemContainer)) return
-
       item._dropRaisedClone()
       item.remove_transition('translation-x')
       item.remove_transition('translation-y')
@@ -1229,13 +1226,10 @@ export const Taskbar = class extends EventEmitter {
           newAppIcon.show(this._shownInitially)
         }
 
-        if (this.isGroupApps) {
-          let { app, windows } = expectedAppInfos[i]
-
-          currentAppIcons
-            .find((item) => item.child._delegate.app == app)
-            .child._delegate.syncWindowCount(windows.length)
-        }
+        if (this.isGroupApps)
+          currentAppIcons[currentPosition].child._delegate.syncWindowCount(
+            expectedAppInfos[i].windows.length,
+          )
 
         ++currentPosition
       }

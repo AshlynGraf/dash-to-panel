@@ -283,8 +283,8 @@ export const PanelManager = class {
           )
             this.allPanels.forEach((p) =>
               p.taskbar
-                ._getAppIcons()
-                .forEach((icon) => icon._settingsChangeRefresh?.()),
+                .getTaskbarAppIcons()
+                .forEach((icon) => icon._settingsChangeRefresh()),
             )
         },
       ],
