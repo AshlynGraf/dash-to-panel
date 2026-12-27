@@ -110,6 +110,10 @@ export const PanelManager = class {
     global.dashToPanel.panels = this.allPanels
     global.dashToPanel.emit('panels-created')
 
+    if (!reset)
+      this._desktopIconsUsableArea =
+        new DesktopIconsIntegration.DesktopIconsUsableAreaClass()
+
     this._setDesktopIconsMargins()
 
     this._updatePanelElementPositions()
@@ -120,9 +124,6 @@ export const PanelManager = class {
     if (reset) return
 
     this.notificationsMonitor = new NotificationsMonitor()
-
-    this._desktopIconsUsableArea =
-      new DesktopIconsIntegration.DesktopIconsUsableAreaClass()
 
     this._oldUpdatePanelBarrier = Main.layoutManager._updatePanelBarrier
     Main.layoutManager._updatePanelBarrier = (panel) => {
