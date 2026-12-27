@@ -762,17 +762,11 @@ export const TaskbarAppIcon = GObject.registerClass(
     }
 
     _updateWindowTitle() {
-      if (this._windowTitle.text != this.window.title) {
-        this._windowTitle.text = (
-          this.window.title ? this.window.title : this.app.get_name()
-        )
-          .replace(/\r?\n|\r/g, '')
-          .trim()
+      let title = (this.window.title || this.app.get_name())
+        .replace(/\r?\n|\r/g, '')
+        .trim()
 
-        if (this._focusedDots) {
-          this._displayProperIndicator()
-        }
-      }
+      if (this._windowTitle.text != title) this._windowTitle.text = title
     }
 
     _setIconStyle(isFocused) {
@@ -991,14 +985,17 @@ export const TaskbarAppIcon = GObject.registerClass(
 
         isFocused = this._checkIfFocusedApp() && this._checkIfMonitorHasFocus()
 
-        this._timeoutsHandler.add([
-          T6,
-          0,
-          () => {
-            if (isFocused) this.add_style_class_name('focused')
-            else this.remove_style_class_name('focused')
-          },
-        ])
+        if (isFocused == this.has_style_class_name('focused'))
+          this._timeoutsHandler.remove(T6)
+        else
+          this._timeoutsHandler.add([
+            T6,
+            0,
+            () => {
+              if (isFocused) this.add_style_class_name('focused')
+              else this.remove_style_class_name('focused')
+            },
+          ])
 
         if (this._focusedIsWide) {
           newFocusedDotsSize =
@@ -1056,6 +1053,14 @@ export const TaskbarAppIcon = GObject.registerClass(
       sizeProp,
       duration,
     ) {
+      // Most focus changes don't affect this icon's indicator.
+      if (
+        !dots.get_transition(sizeProp) &&
+        dots[sizeProp] == newSize &&
+        otherDots.opacity == newOtherOpacity
+      )
+        return
+
       Utils.stopAnimations(dots)
 
       let tweenOpts = {
