@@ -537,6 +537,34 @@ export const animateWindowOpacity = function (window, tweenOpts) {
   animate(window, tweenOpts)
 }
 
+/**
+ * Makes a window that animateWindowOpacity() faded fully opaque again.
+ *
+ * @param {Meta.Window} metaWindow - The window, which can be closed already.
+ * @param {object} [tweenOpts] - Animation options, or nothing to not animate.
+ */
+export const restoreWindowOpacity = function (metaWindow, tweenOpts) {
+  let windowActor = metaWindow.get_compositor_private()
+
+  if (!windowActor) return
+
+  // Mutter shows the actor of a window that is minimized or on another
+  // workspace when it becomes visible again, so only reset its opacity.
+  let isShown =
+    !metaWindow.minimized &&
+    metaWindow.located_on_workspace(getCurrentWorkspace())
+
+  if (tweenOpts && isShown)
+    return animateWindowOpacity(windowActor, { ...tweenOpts, opacity: 255 })
+
+  let content = windowActor.get_first_child() || windowActor
+
+  stopAnimations(content)
+  content.opacity = 255
+
+  if (isShown) windowActor.visible = true
+}
+
 export const animate = function (actor, options) {
   //the original animations used Tweener instead of Clutter animations, so we
   //use "time" and "delay" properties defined in seconds, as opposed to Clutter
