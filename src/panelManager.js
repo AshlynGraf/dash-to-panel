@@ -267,6 +267,24 @@ export const PanelManager = class {
         () => this._setKeyBindings(true),
       ],
       [
+        St.TextureCache.get_default(),
+        'icon-theme-changed',
+        () => {
+          // Dominant colors come from the icons of the previous theme.
+          Utils.clearDominantColorCache()
+
+          if (
+            SETTINGS.get_boolean('dot-color-dominant') ||
+            SETTINGS.get_boolean('focus-highlight-dominant')
+          )
+            this.allPanels.forEach((p) =>
+              p.taskbar
+                ._getAppIcons()
+                .forEach((icon) => icon._settingsChangeRefresh?.()),
+            )
+        },
+      ],
+      [
         SETTINGS,
         'changed::panel-sizes',
         () => {
@@ -423,6 +441,8 @@ export const PanelManager = class {
     delete Main.panel.style
     this._desktopIconsUsableArea.destroy()
     this._desktopIconsUsableArea = null
+
+    Utils.clearDominantColorCache()
   }
 
   _emptyFunc() {}
